@@ -53,6 +53,10 @@ const HOTKEY_ACTION_HELP: Record<
     title: "Viewer list",
     description: "Toggle the viewer list on the last focused chat.",
   },
+  "chatvoice.toggle": {
+    title: "Chatvoice",
+    description: "Start or stop Chatvoice in the last focused chat.",
+  },
   "emotes.reload": {
     title: "Reload emotes",
     description: "Refresh emotes for the channels you can see.",

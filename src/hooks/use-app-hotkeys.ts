@@ -8,6 +8,8 @@ import {
 import { useHotkeyRegistry } from "@/hooks/use-hotkey-registry"
 import { useToggleDoNotDisturb } from "@/hooks/use-toggle-do-not-disturb"
 import { getSidebarEntries } from "@/lib/sidebar/sidebar-entries"
+import { resolveCommandPaletteTarget } from "@/lib/command-palette/command-palette"
+import { useTtsSession } from "@/lib/tts/tts-context"
 import {
   usePeepochatChat,
   usePeepochatLayout,
@@ -52,7 +54,8 @@ export function useAppHotkeys({
     getTargetPane,
     requestComposerFocus,
   } = useHotkeyRegistry()
-  const { setActiveChannel, channels } = usePeepochatSettings()
+  const { setActiveChannel, channels, activeChannelLogin } =
+    usePeepochatSettings()
   const {
     sidebarOrder,
     savedSplits,
@@ -120,6 +123,34 @@ export function useAppHotkeys({
   )
 
   const toggleDoNotDisturb = useToggleDoNotDisturb()
+  const { channelLogin: chatvoiceLogin, startTts, stopTts } = useTtsSession()
+
+  const toggleChatvoice = React.useCallback(() => {
+    const login = resolveCommandPaletteTarget({
+      playerViewActive,
+      playerChatLogin,
+      lastFocusedLogin: getLastFocusedLogin(),
+      activeChannelLogin,
+      visibleChannelLogins,
+    })
+    if (!login) {
+      return
+    }
+    if (chatvoiceLogin === login) {
+      stopTts()
+      return
+    }
+    startTts(login)
+  }, [
+    activeChannelLogin,
+    chatvoiceLogin,
+    getLastFocusedLogin,
+    playerChatLogin,
+    playerViewActive,
+    startTts,
+    stopTts,
+    visibleChannelLogins,
+  ])
 
   const reloadEmotes = React.useCallback(() => {
     for (const login of visibleChannelLogins) {
@@ -237,6 +268,12 @@ export function useAppHotkeys({
           }
           return
         }
+        case "chatvoice.toggle":
+          toggleChatvoice()
+          if (composerWasFocused) {
+            restoreComposerFocus(targetPane?.focusComposer)
+          }
+          return
         case "emotes.reload":
           reloadEmotes()
           if (composerWasFocused) {
@@ -277,6 +314,7 @@ export function useAppHotkeys({
     selectSidebarIndex,
     settingsOpen,
     toggleAddChannel,
+    toggleChatvoice,
     toggleCommandPalette,
     toggleDoNotDisturb,
     toggleNotifications,

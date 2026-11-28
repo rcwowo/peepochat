@@ -116,6 +116,12 @@ describe("matchHotkey", () => {
     expect(
       matchHotkey(key("KeyN", { altKey: true, shiftKey: true }))?.action
     ).toBe("dnd.toggle")
+    expect(matchHotkey(key("KeyV", { altKey: true }))?.action).toBe(
+      "viewer-list.open"
+    )
+    expect(
+      matchHotkey(key("KeyV", { altKey: true, shiftKey: true }))?.action
+    ).toBe("chatvoice.toggle")
     expect(matchHotkey(key("KeyF"))).toBeNull()
     expect(matchHotkey(key("KeyF", { ctrlKey: true, altKey: true }))).toBeNull()
     expect(matchHotkey(key("KeyS", { altKey: true, ctrlKey: true }))).toBeNull()

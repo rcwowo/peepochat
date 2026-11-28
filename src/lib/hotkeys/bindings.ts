@@ -9,6 +9,7 @@ export type HotkeyActionId =
   | "sidebar.toggle"
   | "emote-picker.open"
   | "viewer-list.open"
+  | "chatvoice.toggle"
   | "emotes.reload"
   | "composer.focus"
 
@@ -92,6 +93,10 @@ export const HOTKEY_BINDINGS: HotkeyBinding[] = [
     action: "viewer-list.open",
     combo: { ...ALT, code: "KeyV" },
     allowWhenSurface: "viewer-list",
+  },
+  {
+    action: "chatvoice.toggle",
+    combo: { ...ALT, shift: true, code: "KeyV" },
   },
   {
     action: "emotes.reload",

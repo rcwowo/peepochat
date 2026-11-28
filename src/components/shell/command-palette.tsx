@@ -1,6 +1,7 @@
 import * as React from "react"
 import { toast } from "sonner"
 import {
+  AudioLinesIcon,
   BellIcon,
   BellOffIcon,
   BellRingIcon,
@@ -58,7 +59,7 @@ import {
 import { useHotkeyRegistry } from "@/hooks/use-hotkey-registry"
 import { useWatchedChannel } from "@/hooks/player/use-watched-channel"
 import { useToggleDoNotDisturb } from "@/hooks/use-toggle-do-not-disturb"
-import { useSpeechAvailability } from "@/hooks/tts/use-browser-voices"
+import { useTtsSession } from "@/lib/tts/tts-context"
 import {
   getHotkeyKeys,
   getTypedChannelLogin,
@@ -149,6 +150,15 @@ const THEME_OPTIONS: {
   { value: "dark", label: "Dark", icon: MoonIcon },
   { value: "light", label: "Light", icon: SunIcon },
   { value: "system", label: "System", icon: MonitorIcon },
+]
+
+const CHATVOICE_KEYWORDS = [
+  "chatvoice",
+  "tts",
+  "text to speech",
+  "voice",
+  "speak",
+  "read aloud",
 ]
 
 function Shortcut({ action }: { action: HotkeyActionId }) {
@@ -351,7 +361,13 @@ export function CommandPalette({
   const unreadNotificationCount = useNotificationUnreadCount()
   const { markAllPingsRead, markAllLiveRead, markAllMissedRead } =
     useNotificationCenter()
-  const ttsUnavailable = useSpeechAvailability() === "unavailable"
+  const {
+    channelLogin: chatvoiceLogin,
+    availability: chatvoiceAvailability,
+    startTts,
+    stopTts,
+  } = useTtsSession()
+  const ttsUnavailable = chatvoiceAvailability === "unavailable"
 
   const [pages, setPages] = React.useState<Page[]>([])
   const [search, setSearch] = React.useState("")
@@ -653,6 +669,25 @@ export function CommandPalette({
           shortcut: "emote-picker.open",
           onSelect: () => togglePanePanel(target, "emote-picker"),
         },
+        chatvoiceLogin === target
+          ? {
+              id: `channel:${target}:chatvoice-stop`,
+              title: "Stop Chatvoice",
+              keywords: CHATVOICE_KEYWORDS,
+              icon: <AudioLinesIcon />,
+              label: "Stop Chatvoice",
+              shortcut: "chatvoice.toggle",
+              onSelect: () => run(stopTts, "restore"),
+            }
+          : chatvoiceAvailability === "available" && {
+              id: `channel:${target}:chatvoice-start`,
+              title: "Start Chatvoice",
+              keywords: CHATVOICE_KEYWORDS,
+              icon: <AudioLinesIcon />,
+              label: "Start Chatvoice",
+              shortcut: "chatvoice.toggle",
+              onSelect: () => run(() => startTts(target), "restore"),
+            },
         !playerViewActive && watchChannel(target, targetLabel),
         canSplitWithTarget &&
           !inSplitView &&
@@ -1158,6 +1193,15 @@ export function CommandPalette({
             shortcut: "dnd.toggle",
             onSelect: () => run(toggleDoNotDisturb, "restore"),
           },
+          chatvoiceLogin !== null &&
+            chatvoiceLogin !== target && {
+              id: "general:chatvoice-stop",
+              title: "Stop Chatvoice",
+              keywords: CHATVOICE_KEYWORDS,
+              icon: <AudioLinesIcon />,
+              label: "Stop Chatvoice",
+              onSelect: () => run(stopTts, "restore"),
+            },
           {
             id: "general:sidebar",
             title: channelSidebarVisible
