@@ -5,6 +5,7 @@ import {
   SettingsSection,
   SettingsTab,
 } from "@/components/settings/settings-primitives"
+import { useSpeechAvailability } from "@/hooks/tts/use-browser-voices"
 import { getHotkeyHelpRows } from "@/lib/hotkeys/help"
 
 const HELP_LINKS = [
@@ -56,7 +57,10 @@ function HotkeyChip({ label }: { label: string }) {
 }
 
 export function HelpTab() {
-  const rows = getHotkeyHelpRows()
+  const ttsUnavailable = useSpeechAvailability() === "unavailable"
+  const rows = getHotkeyHelpRows().filter(
+    (row) => !(ttsUnavailable && row.action === "chatvoice.toggle")
+  )
 
   return (
     <SettingsTab>
@@ -66,7 +70,7 @@ export function HelpTab() {
 
       <SettingsSection
         title="Keyboard shortcuts"
-        description="Quickly navigate through the client with your keyboard."
+        description="Quickly navigate through the client with your keyboard. Hold Alt to see shortcut hints."
       >
         <SettingsGroup>
           {rows.map((row) => (

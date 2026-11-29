@@ -1,4 +1,5 @@
 export type HotkeyActionId =
+  | "command-palette.open"
   | "search.open"
   | "sidebar.select"
   | "channel.add"
@@ -8,6 +9,7 @@ export type HotkeyActionId =
   | "sidebar.toggle"
   | "emote-picker.open"
   | "viewer-list.open"
+  | "chatvoice.toggle"
   | "emotes.reload"
   | "composer.focus"
 
@@ -23,7 +25,12 @@ export type HotkeyBinding =
       action: Exclude<HotkeyActionId, "sidebar.select">
       combo: HotkeyCombo
       allowWhenSurface?:
-        "search" | "add-channel" | "settings" | "viewer-list" | "notifications"
+        | "command-palette"
+        | "search"
+        | "add-channel"
+        | "settings"
+        | "viewer-list"
+        | "notifications"
     }
   | {
       action: "sidebar.select"
@@ -34,6 +41,16 @@ export type HotkeyBinding =
 const ALT: Pick<HotkeyCombo, "alt"> = { alt: true }
 
 export const HOTKEY_BINDINGS: HotkeyBinding[] = [
+  {
+    action: "command-palette.open",
+    combo: { ctrlOrMeta: true, code: "KeyK" },
+    allowWhenSurface: "command-palette",
+  },
+  {
+    action: "command-palette.open",
+    combo: { ...ALT, code: "KeyK" },
+    allowWhenSurface: "command-palette",
+  },
   {
     action: "search.open",
     combo: { ctrlOrMeta: true, code: "KeyF" },
@@ -76,6 +93,10 @@ export const HOTKEY_BINDINGS: HotkeyBinding[] = [
     action: "viewer-list.open",
     combo: { ...ALT, code: "KeyV" },
     allowWhenSurface: "viewer-list",
+  },
+  {
+    action: "chatvoice.toggle",
+    combo: { ...ALT, shift: true, code: "KeyV" },
   },
   {
     action: "emotes.reload",

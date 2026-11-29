@@ -16,6 +16,10 @@ const HOTKEY_ACTION_HELP: Record<
   HotkeyActionId,
   { title: string; description: string }
 > = {
+  "command-palette.open": {
+    title: "Command palette",
+    description: "Toggle the command palette.",
+  },
   "search.open": {
     title: "Search messages",
     description: "Toggle the search window.",
@@ -48,6 +52,10 @@ const HOTKEY_ACTION_HELP: Record<
   "viewer-list.open": {
     title: "Viewer list",
     description: "Toggle the viewer list on the last focused chat.",
+  },
+  "chatvoice.toggle": {
+    title: "Chatvoice",
+    description: "Start or stop Chatvoice in the last focused chat.",
   },
   "emotes.reload": {
     title: "Reload emotes",
