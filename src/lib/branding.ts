@@ -6,7 +6,7 @@ type AppBranding = {
   appIcon: string
 }
 
-export type BrandingVariant = "production" | "canary" | "dev"
+export type BrandingVariant = "production" | "preview" | "dev"
 
 declare const __BRANDING_VARIANT__: BrandingVariant
 
@@ -18,8 +18,8 @@ const productionBranding: AppBranding = {
   appIcon: "/branding/appicon.png",
 }
 
-const canaryBranding: AppBranding = {
-  title: "Peepochat Canary",
+const previewBranding: AppBranding = {
+  title: "Peepochat Preview",
   favicon: "/branding/icon.svg",
   pingFavicon: "/branding/icon-ping.svg",
   manifest: "/manifest-canary.webmanifest",
@@ -41,19 +41,19 @@ export function resolveBrandingVariant(
     return "dev"
   }
 
-  if (cloudflareBranch === "main") {
+  if (cloudflareBranch === "prod") {
     return "production"
   }
 
-  return "canary"
+  return "preview"
 }
 
 export function brandingForVariant(variant: BrandingVariant): AppBranding {
   switch (variant) {
     case "production":
       return productionBranding
-    case "canary":
-      return canaryBranding
+    case "preview":
+      return previewBranding
     case "dev":
       return devBranding
   }

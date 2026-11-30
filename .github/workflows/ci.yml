@@ -16,6 +16,7 @@ jobs:
         task:
           - lint
           - typecheck
+          - build
           - test
 
     name: ${{ matrix.task }}

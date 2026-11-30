@@ -10,15 +10,15 @@ describe("resolveBrandingVariant", () => {
   test("maps the Cloudflare branch to a variant", () => {
     expect(resolveBrandingVariant(undefined)).toBe("dev")
     expect(resolveBrandingVariant("")).toBe("dev")
-    expect(resolveBrandingVariant("main")).toBe("production")
-    expect(resolveBrandingVariant("ver/1.4.0")).toBe("canary")
-    expect(resolveBrandingVariant("Main")).toBe("canary")
+    expect(resolveBrandingVariant("prod")).toBe("production")
+    expect(resolveBrandingVariant("main")).toBe("preview")
+    expect(resolveBrandingVariant("Main")).toBe("preview")
   })
 })
 
 describe("brandingForVariant", () => {
   test("gives each variant its own title, manifest and app icon", () => {
-    const variants = (["production", "canary", "dev"] as const).map(
+    const variants = (["production", "preview", "dev"] as const).map(
       brandingForVariant
     )
 
