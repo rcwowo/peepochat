@@ -38,20 +38,6 @@ cp .env.example .env
 bun dev
 ```
 
-## Releases
-
-Feature PRs target `main`. Each push to `main` deploys Peepochat Preview. Local builds use Peepochat Dev branding. The `prod` branch serves Peepochat at `chat.rcw.lol`.
-
-When preparing a release, update the changelog and the version in `package.json` on `main`. Test Preview and let CI finish. To ship the current `main`, run **Promote to production** in GitHub Actions or ask an agent to run:
-
-```sh
-gh workflow run promote.yml --ref main
-```
-
-The workflow pins the commit at dispatch, checks its CI run, and fast-forwards `prod`. Once the production hostname serves that commit, it tags the release using the package version. A version already tagged at a different commit stops the promotion before deployment.
-
-If the production check times out, inspect the `prod` deployment in Cloudflare Pages. Retry a failed build in Pages, then rerun the original GitHub Actions run to finish tagging the same commit. A fresh dispatch selects the current tip of `main`.
-
 ## Responsible disclosure!
 
 Some assistance from LLM-models **have been used** in the process of this project - most notably during bug review and creating tests. I have been [very vocal](https://tv.rcw.lol/watch/8650bd18-85da-4374-b54f-a470ac1752fe/?t=6178/) about the use of AI as a tool instead of being a replacement for human creativity. I'm aware this is a debated topic, so it's my responsibility to disclose when these tools were used to help create a project.
