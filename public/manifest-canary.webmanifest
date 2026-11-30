@@ -1,6 +1,6 @@
 {
-  "name": "Peepochat Canary",
-  "short_name": "Peepochat Canary",
+  "name": "Peepochat Preview",
+  "short_name": "Peepochat Preview",
   "description": "Preview the latest features to the fully-featured Twitch chat client for the web.",
   "start_url": "/app",
   "display": "standalone",

@@ -1,0 +1,74 @@
+name: Promote to production
+
+on: workflow_dispatch
+
+concurrency:
+  group: promote-to-production
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify release candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch origin main prod
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          git merge-base --is-ancestor origin/prod "$GITHUB_SHA"
+          ci_run=$(gh run list --workflow ci.yml --branch main --event push \
+            --commit "$GITHUB_SHA" --limit 1 --json databaseId,conclusion --jq '.[0] | select(.conclusion == "success") | .databaseId')
+          if [[ -z "$ci_run" ]] || ! gh run view "$ci_run" --json jobs |
+            jq -e 'any(.jobs[]; .name == "build" and .conclusion == "success")' >/dev/null; then
+            echo "::error::The main push CI run must succeed for $GITHUB_SHA."
+            exit 1
+          fi
+          version=$(jq -er '.version | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' package.json)
+          tag="v$version"
+          if git show-ref --verify --quiet "refs/tags/$tag" && [[ $(git rev-parse "$tag^{commit}") != "$GITHUB_SHA" ]]; then
+            echo "::error::$tag already exists on another commit. Bump the package version before releasing."
+            exit 1
+          fi
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Promote the selected main commit
+        run: git push origin "$GITHUB_SHA:refs/heads/prod"
+
+      - name: Wait for the commit to go live
+        timeout-minutes: 15
+        run: |
+          until (( SECONDS >= 720 )); do
+            if curl -fsS --max-time 15 "https://chat.rcw.lol/deployment.json?run=$GITHUB_RUN_ID&attempt=$GITHUB_RUN_ATTEMPT&t=$(date +%s)" |
+              jq -e --arg sha "$GITHUB_SHA" '.variant == "production" and .commit == $sha' >/dev/null; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Production did not serve $GITHUB_SHA. Inspect the prod deployment in Pages, retry a failed or skipped build, then rerun this workflow."
+          exit 1
+
+      - name: Tag the live release
+        run: |
+          git fetch origin prod --tags
+          test "$(git rev-parse origin/prod)" = "$GITHUB_SHA"
+          if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
+            test "$(git rev-parse "$RELEASE_TAG^{commit}")" = "$GITHUB_SHA"
+          else
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              tag -a "$RELEASE_TAG" "$GITHUB_SHA" -m "Peepochat $RELEASE_TAG"
+          fi
+          git push origin "refs/tags/$RELEASE_TAG"
+          echo "Released [$RELEASE_TAG](https://github.com/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG) at \`$GITHUB_SHA\` to [production](https://chat.rcw.lol)." >> "$GITHUB_STEP_SUMMARY"

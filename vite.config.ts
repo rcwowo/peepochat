@@ -16,6 +16,16 @@ function htmlBrandingPlugin(variant: BrandingVariant): Plugin {
 
   return {
     name: "html-branding",
+    generateBundle() {
+      const commit = process.env.CF_PAGES_COMMIT_SHA
+      if (commit && variant !== "dev") {
+        this.emitFile({
+          type: "asset",
+          fileName: "deployment.json",
+          source: JSON.stringify({ commit, variant }),
+        })
+      }
+    },
     transformIndexHtml(html) {
       if (variant === "production") {
         return html
