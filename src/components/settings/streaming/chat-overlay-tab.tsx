@@ -35,6 +35,8 @@ import {
   OVERLAY_MAX_MESSAGES_MIN,
   OVERLAY_MESSAGE_DURATION_MAX,
   OVERLAY_MESSAGE_DURATION_MIN,
+  OVERLAY_TOP_FADE_MAX,
+  OVERLAY_TOP_FADE_MIN,
 } from "@/lib/streaming/streaming-config"
 
 const OWN_CHANNEL_VALUE = "__own__"
@@ -156,6 +158,15 @@ export function ChatOverlayTab({
             onCommit={(backgroundOpacity) =>
               updateChatOverlay({ backgroundOpacity })
             }
+          />
+          <SettingsDeferredSliderRow
+            title="Fade top"
+            description="Fade messages out as they reach the top of the overlay."
+            value={chatOverlay.topFadePercent}
+            formatValue={(value) => (value === 0 ? "Off" : `${value}%`)}
+            min={OVERLAY_TOP_FADE_MIN}
+            max={OVERLAY_TOP_FADE_MAX}
+            onCommit={(topFadePercent) => updateChatOverlay({ topFadePercent })}
           />
           <SettingsRow
             title="Text style"

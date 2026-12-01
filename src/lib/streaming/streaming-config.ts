@@ -16,6 +16,9 @@ export const OVERLAY_FONT_SIZE_DEFAULT = 20
 export const OVERLAY_BACKGROUND_OPACITY_MIN = 0
 export const OVERLAY_BACKGROUND_OPACITY_MAX = 100
 export const OVERLAY_BACKGROUND_OPACITY_DEFAULT = 0
+export const OVERLAY_TOP_FADE_MIN = 0
+export const OVERLAY_TOP_FADE_MAX = 100
+export const OVERLAY_TOP_FADE_DEFAULT = 0
 export const OVERLAY_MAX_MESSAGES_MIN = 1
 export const OVERLAY_MAX_MESSAGES_MAX = 50
 export const OVERLAY_MAX_MESSAGES_DEFAULT = 20
@@ -40,6 +43,12 @@ const overlayAppearanceShape = {
     .min(OVERLAY_BACKGROUND_OPACITY_MIN)
     .max(OVERLAY_BACKGROUND_OPACITY_MAX)
     .catch(OVERLAY_BACKGROUND_OPACITY_DEFAULT),
+  topFadePercent: z
+    .number()
+    .int()
+    .min(OVERLAY_TOP_FADE_MIN)
+    .max(OVERLAY_TOP_FADE_MAX)
+    .catch(OVERLAY_TOP_FADE_DEFAULT),
   maxMessages: z
     .number()
     .int()

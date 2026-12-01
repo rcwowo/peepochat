@@ -35,6 +35,7 @@ describe("normalizeStreamingConfig", () => {
       obs: { enabled: true, host: "ws://bad", port: 70000, password: "pw" },
       chatOverlay: {
         fontSizePx: 999,
+        topFadePercent: 101,
         textStyle: "comic",
         maxMessages: 5,
         channelLogin: "#Foo",
@@ -49,6 +50,7 @@ describe("normalizeStreamingConfig", () => {
       doNotDisturbWhileConnected: true,
     })
     expect(config.chatOverlay.fontSizePx).toBe(20)
+    expect(config.chatOverlay.topFadePercent).toBe(0)
     expect(config.chatOverlay.textStyle).toBe("shadow")
     expect(config.chatOverlay.maxMessages).toBe(5)
     expect(config.chatOverlay.channelLogin).toBe("foo")
@@ -68,6 +70,7 @@ describe("streaming config helpers", () => {
     const appearance = getChatOverlayAppearance(
       createDefaultStreamingConfig().chatOverlay
     )
+    expect(appearance).toHaveProperty("topFadePercent", 0)
     expect(appearance).not.toHaveProperty("hiddenUsers")
     expect(appearance).not.toHaveProperty("channelLogin")
   })

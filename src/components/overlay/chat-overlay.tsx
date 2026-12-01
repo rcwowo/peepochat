@@ -42,6 +42,16 @@ function getMessageAnimation(
   return animations.length > 0 ? animations.join(", ") : undefined
 }
 
+function getTopFadeStyle(
+  topFadePercent: number
+): React.CSSProperties | undefined {
+  if (topFadePercent === 0) {
+    return undefined
+  }
+  const maskImage = `linear-gradient(to bottom, transparent, black ${topFadePercent}%)`
+  return { maskImage, WebkitMaskImage: maskImage }
+}
+
 function OverlayBadges({ message }: { message: OverlayMessage }) {
   const { badges, sourceChannel } = message
   if (badges.length === 0 && !sourceChannel) {
@@ -134,15 +144,17 @@ export function ChatOverlay({
 }) {
   const fontFamily = useChatFontFamily(appearance.fontFamily)
   const style = React.useMemo(
-    () =>
-      getChatPresentationStyle(
+    () => ({
+      ...getChatPresentationStyle(
         {
           fontSizePx: appearance.fontSizePx,
           emoteScale: appearance.fontSizePx,
         },
         fontFamily
       ),
-    [appearance.fontSizePx, fontFamily]
+      ...getTopFadeStyle(appearance.topFadePercent),
+    }),
+    [appearance.fontSizePx, appearance.topFadePercent, fontFamily]
   )
 
   return (
