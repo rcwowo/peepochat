@@ -121,7 +121,8 @@ function PingRuleRow({
 }
 
 export function HighlightsTab() {
-  const { config, updateConfig } = usePeepochatSettings()
+  const { config, updateConfig, doNotDisturbEnabled, setDoNotDisturb } =
+    usePeepochatSettings()
   const [newPingPattern, setNewPingPattern] = React.useState("")
   const accountLogin = config.twitch.account?.login ?? null
   const [notificationPermission, setNotificationPermission] =
@@ -201,16 +202,8 @@ export function HighlightsTab() {
             icon={BellOffIcon}
             title="Do not disturb"
             description="Silence notification sounds and desktop alerts, without affecting indicators."
-            checked={config.highlights.doNotDisturbEnabled}
-            onCheckedChange={(doNotDisturbEnabled) =>
-              updateConfig((current) => ({
-                ...current,
-                highlights: {
-                  ...current.highlights,
-                  doNotDisturbEnabled,
-                },
-              }))
-            }
+            checked={doNotDisturbEnabled}
+            onCheckedChange={setDoNotDisturb}
           />
           <SettingsSwitchRow
             icon={BellIcon}

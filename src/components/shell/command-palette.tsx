@@ -325,7 +325,7 @@ export function CommandPalette({
     requestComposerFocus,
   } = useHotkeyRegistry()
   const {
-    config,
+    doNotDisturbEnabled,
     channels,
     activeChannelLogin,
     setActiveChannel,
@@ -1130,8 +1130,6 @@ export function CommandPalette({
   }
 
   const buildGeneralSection = (): PaletteGroup => {
-    const dndEnabled = config.highlights.doNotDisturbEnabled
-
     return {
       id: "general",
       order: SECTION_ORDER.general,
@@ -1182,12 +1180,12 @@ export function CommandPalette({
           },
           {
             id: "general:dnd",
-            title: dndEnabled
+            title: doNotDisturbEnabled
               ? "Turn off do not disturb"
               : "Turn on do not disturb",
             keywords: ["dnd", "mute", "quiet", "notifications"],
-            icon: dndEnabled ? <BellRingIcon /> : <BellOffIcon />,
-            label: dndEnabled
+            icon: doNotDisturbEnabled ? <BellRingIcon /> : <BellOffIcon />,
+            label: doNotDisturbEnabled
               ? "Turn off do not disturb"
               : "Turn on do not disturb",
             shortcut: "dnd.toggle",

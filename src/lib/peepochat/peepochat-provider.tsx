@@ -2,6 +2,7 @@ import * as React from "react"
 import { toast } from "sonner"
 
 import { useChatLayout } from "@/hooks/chat-ui/use-chat-layout"
+import { useDoNotDisturb } from "@/hooks/peepochat/use-do-not-disturb"
 import { usePeepochatConfig } from "@/hooks/peepochat/use-peepochat-config"
 import { useBlockedUsers } from "@/hooks/twitch/use-blocked-users"
 import { useTwitchAuth } from "@/hooks/twitch/use-twitch-auth"
@@ -30,6 +31,8 @@ import { normalizeChannelLogin } from "@/lib/twitch/channel/channel"
 import { EMPTY_WATCH_STATE, watchReducer } from "@/lib/player/watch-state"
 import type { SplitLayoutEdge } from "@/lib/chat/layout/split-layout"
 import type { TwitchChatMessage } from "@/lib/twitch/chat/chat"
+import type { TwitchChatModerationEvent } from "@/lib/twitch/chat/types"
+import { resolveChatOverlayChannel } from "@/lib/streaming/streaming-config"
 import {
   findSplitContainingChannel,
   isLiveNotificationsEnabledForChannel,
@@ -64,6 +67,10 @@ export function PeepochatProvider({ children }: { children: React.ReactNode }) {
     restoreBackup,
     importChatvoiceBackup,
   } = usePeepochatConfig()
+  const { doNotDisturbEnabled, setDoNotDisturb } = useDoNotDisturb({
+    config,
+    updateConfig,
+  })
   const [watchState, dispatchWatch] = React.useReducer(
     watchReducer,
     EMPTY_WATCH_STATE
@@ -86,6 +93,9 @@ export function PeepochatProvider({ children }: { children: React.ReactNode }) {
   const hasAccountValue = account !== null
   const onChatMessageRef = React.useRef<
     ((message: TwitchChatMessage) => void) | null
+  >(null)
+  const onModerationRef = React.useRef<
+    ((event: TwitchChatModerationEvent) => void) | null
   >(null)
   const onHistoricalMessagesRef = React.useRef<
     | ((messages: import("@/lib/twitch/chat/chat").TwitchChatMessage[]) => void)
@@ -143,6 +153,7 @@ export function PeepochatProvider({ children }: { children: React.ReactNode }) {
     account: effectiveAccount,
     onAuthFailure: invalidateSession,
     onChatMessageRef,
+    onModerationRef,
     onHistoricalMessagesRef,
   })
   const {
@@ -225,12 +236,20 @@ export function PeepochatProvider({ children }: { children: React.ReactNode }) {
     watchState.viewActive && watchedChannelLogins.length > 0
   const playerChatLogin =
     playerMode === "multi" ? watchState.chatLogin : watchState.focusedLogin
+  const overlayChannelLogin = config.streaming.obs.enabled
+    ? resolveChatOverlayChannel(
+        config.streaming.chatOverlay,
+        config.twitch.account?.login
+      )
+    : ""
   const syncChannelLogins = React.useMemo(() => {
-    const missing = watchedChannelLogins.filter(
-      (login) => !channelLogins.includes(login)
-    )
+    const extra = new Set(watchedChannelLogins)
+    if (overlayChannelLogin) {
+      extra.add(overlayChannelLogin)
+    }
+    const missing = [...extra].filter((login) => !channelLogins.includes(login))
     return missing.length > 0 ? [...channelLogins, ...missing] : channelLogins
-  }, [channelLogins, watchedChannelLogins])
+  }, [channelLogins, overlayChannelLogin, watchedChannelLogins])
 
   const focusChannelRef = React.useRef<(login: string) => void>((login) => {
     setActiveChannelBase(login)
@@ -254,6 +273,7 @@ export function PeepochatProvider({ children }: { children: React.ReactNode }) {
 
   const highlightActivity = useHighlightActivity({
     config,
+    doNotDisturbEnabled,
     accountLogin: account?.login ?? null,
     visibleChannelLogins: effectiveVisibleChannelLogins,
     isSplitView: isPlayerViewActive ? false : isSplitView,
@@ -278,6 +298,33 @@ export function PeepochatProvider({ children }: { children: React.ReactNode }) {
     },
     []
   )
+
+  const chatModerationListenersRef = React.useRef(
+    new Set<(event: TwitchChatModerationEvent) => void>()
+  )
+
+  const subscribeToChatModeration = React.useCallback(
+    (listener: (event: TwitchChatModerationEvent) => void) => {
+      const listeners = chatModerationListenersRef.current
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    []
+  )
+
+  React.useEffect(() => {
+    onModerationRef.current = (event) => {
+      for (const listener of chatModerationListenersRef.current) {
+        try {
+          listener(event)
+        } catch (error) {
+          console.error("Chat moderation listener failed", error)
+        }
+      }
+    }
+  }, [])
 
   React.useEffect(() => {
     const handleIncomingMessage = highlightActivity.handleIncomingMessage
@@ -319,7 +366,7 @@ export function PeepochatProvider({ children }: { children: React.ReactNode }) {
         readAt: isVisible ? new Date().toISOString() : null,
       })
 
-      if (config.highlights.doNotDisturbEnabled) return
+      if (doNotDisturbEnabled) return
 
       if (!canShowDesktopNotifications()) return
       if (!shouldShowDesktopNotification()) return
@@ -728,6 +775,8 @@ export function PeepochatProvider({ children }: { children: React.ReactNode }) {
       updateConfig,
       restoreBackup,
       importChatvoiceBackup,
+      doNotDisturbEnabled,
+      setDoNotDisturb,
       account: effectiveAccount,
       oauthBusy,
       isOAuthConfigured,
@@ -748,6 +797,8 @@ export function PeepochatProvider({ children }: { children: React.ReactNode }) {
       updateConfig,
       restoreBackup,
       importChatvoiceBackup,
+      doNotDisturbEnabled,
+      setDoNotDisturb,
       effectiveAccount,
       oauthBusy,
       isOAuthConfigured,
@@ -904,6 +955,7 @@ export function PeepochatProvider({ children }: { children: React.ReactNode }) {
       getChannelSendBlock,
       registerSendOutcomeListener,
       subscribeToChatMessages,
+      subscribeToChatModeration,
       replayPendingComposerNotice,
       dismissComposerNotice,
       getBadgeCatalog: getBadgeCatalogForChannel,
@@ -948,6 +1000,7 @@ export function PeepochatProvider({ children }: { children: React.ReactNode }) {
       getChannelSendBlock,
       registerSendOutcomeListener,
       subscribeToChatMessages,
+      subscribeToChatModeration,
       replayPendingComposerNotice,
       dismissComposerNotice,
       getBadgeCatalogForChannel,

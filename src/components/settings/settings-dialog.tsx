@@ -23,6 +23,8 @@ import { ChangelogTab } from "@/components/settings/changelog-tab"
 import { HelpTab } from "@/components/settings/help-tab"
 import { DataManagementTab } from "@/components/settings/data-management-tab"
 import { HighlightsTab } from "@/components/settings/highlights-tab"
+import { ChatOverlayTab } from "@/components/settings/streaming/chat-overlay-tab"
+import { ObsConnectionTab } from "@/components/settings/streaming/obs-connection-tab"
 import { UsersTab } from "@/components/settings/users-tab"
 import { PlayerTab } from "@/components/settings/player-tab"
 import { TtsCommandsTab } from "@/components/settings/tts/tts-commands-tab"
@@ -352,6 +354,14 @@ export function SettingsDialog({
                 {activeCategory === "player" && <PlayerTab />}
                 {activeCategory === "highlights" && <HighlightsTab />}
                 {activeCategory === "data" && <DataManagementTab />}
+                {activeCategory === "streaming-obs" && <ObsConnectionTab />}
+                {activeCategory === "streaming-chat-overlay" && (
+                  <ChatOverlayTab
+                    onOpenObsConnection={() =>
+                      setActiveCategory("streaming-obs")
+                    }
+                  />
+                )}
                 {activeCategory === "tts-speech" && <TtsSpeechTab />}
                 {activeCategory === "tts-voices" && <TtsVoicesTab />}
                 {activeCategory === "tts-sounds" && <TtsSoundsTab />}

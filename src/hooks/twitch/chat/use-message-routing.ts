@@ -21,6 +21,7 @@ import {
   type TwitchSystemMessage,
 } from "@/lib/twitch/chat/chat"
 import type {
+  TwitchChatModerationEvent,
   TwitchSelfChatState,
   TwitchTimelineItem,
 } from "@/lib/twitch/chat/types"
@@ -44,6 +45,9 @@ type UseMessageRoutingOptions = {
   onChatMessageRef?: React.RefObject<
     ((message: TwitchChatMessage) => void) | null
   >
+  onModerationRef?: React.RefObject<
+    ((event: TwitchChatModerationEvent) => void) | null
+  >
   onTimelineItems?: (login: string, items: TwitchTimelineItem[]) => void
 }
 
@@ -59,6 +63,7 @@ export function useMessageRouting({
   selfStatesRef,
   updateSelfState,
   onChatMessageRef,
+  onModerationRef,
   onTimelineItems,
 }: UseMessageRoutingOptions) {
   const { updateRoom } = roomStore
@@ -197,12 +202,11 @@ export function useMessageRouting({
 
   const markChatMessageDeleted = React.useCallback(
     (login: string, messageId: string) => {
-      applyRoomMessageDeletions(
-        normalizeChannelLogin(login),
-        (message) => message.id === messageId
-      )
+      const channel = normalizeChannelLogin(login)
+      onModerationRef?.current?.({ kind: "message", channel, messageId })
+      applyRoomMessageDeletions(channel, (message) => message.id === messageId)
     },
-    [applyRoomMessageDeletions]
+    [applyRoomMessageDeletions, onModerationRef]
   )
 
   const routeClearMsg = React.useCallback(
@@ -212,12 +216,17 @@ export function useMessageRouting({
         return
       }
 
+      onModerationRef?.current?.({
+        kind: "message",
+        channel: login,
+        messageId: event.messageId,
+      })
       applyRoomMessageDeletions(
         login,
         (message) => message.id === event.messageId
       )
     },
-    [applyRoomMessageDeletions, syncedChannelsRef]
+    [applyRoomMessageDeletions, onModerationRef, syncedChannelsRef]
   )
 
   const routeClearChat = React.useCallback(
@@ -228,6 +237,16 @@ export function useMessageRouting({
       }
 
       const hasTarget = Boolean(event.targetUserId || event.targetUserName)
+      onModerationRef?.current?.(
+        hasTarget
+          ? {
+              kind: "user",
+              channel: login,
+              userId: event.targetUserId,
+              userName: event.targetUserName,
+            }
+          : { kind: "clear", channel: login }
+      )
 
       if (hasTarget) {
         const normalizedTargetLogin =
@@ -314,6 +333,7 @@ export function useMessageRouting({
       clearChatWhenInstructedRef,
       emoteLoadContextRef,
       flushLiveTimelineBatchRef,
+      onModerationRef,
       selfStatesRef,
       syncedChannelsRef,
       updateRoom,

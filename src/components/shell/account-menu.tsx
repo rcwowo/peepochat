@@ -1,8 +1,11 @@
 import * as React from "react"
-import { LogOutIcon, UserIcon } from "lucide-react"
+import { CableIcon, LogOutIcon, UserIcon } from "lucide-react"
 
+import { ObsStatusDot } from "@/components/shell/obs-status-dot"
 import { fetchIvrTwitchUserProfile } from "@/lib/ivr/ivr-api"
 import { usePeepochatSettings } from "@/lib/peepochat/peepochat-context"
+import { getObsStatusLabel } from "@/lib/streaming/obs-status-label"
+import { useStreaming } from "@/lib/streaming/streaming-context"
 import { Button } from "@/components/ui/button"
 import {
   Popover,
@@ -11,9 +14,15 @@ import {
 } from "@/components/ui/popover"
 import { Separator } from "@/components/ui/separator"
 
-export function AccountMenu() {
+export function AccountMenu({
+  onOpenObsSettings,
+}: {
+  onOpenObsSettings: () => void
+}) {
   const { account, oauthBusy, isOAuthConfigured, loginWithTwitch, logout } =
     usePeepochatSettings()
+  const { status: obsStatus } = useStreaming()
+  const openingSettingsRef = React.useRef(false)
 
   const [open, setOpen] = React.useState(false)
   const [bannerImageUrl, setBannerImageUrl] = React.useState("")
@@ -44,6 +53,12 @@ export function AccountMenu() {
   const handleLogout = () => {
     logout()
     setOpen(false)
+  }
+
+  const handleOpenObsSettings = () => {
+    openingSettingsRef.current = true
+    setOpen(false)
+    onOpenObsSettings()
   }
 
   if (!account) {
@@ -78,6 +93,7 @@ export function AccountMenu() {
           <span className="hidden max-w-32 truncate font-medium sm:inline">
             {account.displayName}
           </span>
+          <ObsStatusDot labelled />
         </Button>
       </PopoverTrigger>
 
@@ -86,6 +102,12 @@ export function AccountMenu() {
         side="bottom"
         sideOffset={8}
         className="w-80 overflow-hidden p-0"
+        onCloseAutoFocus={(event) => {
+          if (openingSettingsRef.current) {
+            openingSettingsRef.current = false
+            event.preventDefault()
+          }
+        }}
       >
         <div className="relative h-32 overflow-hidden bg-muted">
           {bannerImageUrl ? (
@@ -124,8 +146,22 @@ export function AccountMenu() {
           </div>
         </div>
 
-        <div className="px-4 py-3">
+        <div className="space-y-2 px-4 py-3">
           <Separator className="mb-3" />
+
+          <Button
+            variant="outline"
+            size="sm"
+            className="w-full justify-start"
+            onClick={handleOpenObsSettings}
+          >
+            <CableIcon className="size-3.5" />
+            OBS
+            <span className="ml-auto flex min-w-0 items-center gap-1.5 font-normal text-muted-foreground">
+              <ObsStatusDot />
+              <span className="truncate">{getObsStatusLabel(obsStatus)}</span>
+            </span>
+          </Button>
 
           <Button
             variant="outline"

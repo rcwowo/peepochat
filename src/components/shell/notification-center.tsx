@@ -1,6 +1,5 @@
 import * as React from "react"
 import { createPortal } from "react-dom"
-import { toast } from "sonner"
 import {
   BellIcon,
   BellOffIcon,
@@ -15,6 +14,7 @@ import {
   XIcon,
 } from "lucide-react"
 
+import { useToggleDoNotDisturb } from "@/hooks/use-toggle-do-not-disturb"
 import { PingMatchText } from "@/components/shell/ping-match-text"
 import { Button } from "@/components/ui/button"
 import {
@@ -706,8 +706,9 @@ export function NotificationCenter({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const { config, setActiveChannel, updateConfig } = usePeepochatSettings()
-  const doNotDisturbEnabled = config.highlights.doNotDisturbEnabled
+  const { config, setActiveChannel, doNotDisturbEnabled, setDoNotDisturb } =
+    usePeepochatSettings()
+  const toggleDoNotDisturb = useToggleDoNotDisturb()
   const channelMetaByLogin = useChannelMetaByLogin()
   const {
     pingNotifications,
@@ -760,25 +761,6 @@ export function NotificationCenter({
     resolvedTab === "live" ? markAllLiveRead : markAllPingsRead
   const handleClearHistory =
     resolvedTab === "live" ? dismissAllLive : dismissAllPings
-
-  const handleSetDoNotDisturb = React.useCallback(
-    (nextEnabled: boolean) => {
-      updateConfig((current) => ({
-        ...current,
-        highlights: {
-          ...current.highlights,
-          doNotDisturbEnabled: nextEnabled,
-        },
-      }))
-    },
-    [updateConfig]
-  )
-
-  const handleToggleDoNotDisturb = React.useCallback(() => {
-    const nextEnabled = !doNotDisturbEnabled
-    handleSetDoNotDisturb(nextEnabled)
-    toast(nextEnabled ? "Do not disturb is on" : "Do not disturb is off")
-  }, [doNotDisturbEnabled, handleSetDoNotDisturb])
 
   const pingList = (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -908,7 +890,7 @@ export function NotificationCenter({
             onContextMenu={(event) => {
               event.preventDefault()
               ignoreNextClickRef.current = true
-              handleToggleDoNotDisturb()
+              toggleDoNotDisturb()
             }}
           >
             {doNotDisturbEnabled ? (
@@ -960,7 +942,7 @@ export function NotificationCenter({
             <div className="flex items-center gap-1">
               <DoNotDisturbToggle
                 enabled={doNotDisturbEnabled}
-                onEnabledChange={handleSetDoNotDisturb}
+                onEnabledChange={setDoNotDisturb}
               />
               <SheetClose asChild>
                 <Button variant="ghost" size="icon-sm">

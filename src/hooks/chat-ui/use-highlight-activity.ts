@@ -50,6 +50,7 @@ export { useChannelMessageHighlights } from "@/lib/highlights/channel-message-hi
 
 export function useHighlightActivity({
   config,
+  doNotDisturbEnabled,
   accountLogin,
   visibleChannelLogins,
   isSplitView,
@@ -58,6 +59,7 @@ export function useHighlightActivity({
   onFocusChannel,
 }: {
   config: AppConfig
+  doNotDisturbEnabled: boolean
   accountLogin: string | null
   visibleChannelLogins: string[]
   isSplitView: boolean
@@ -114,9 +116,7 @@ export function useHighlightActivity({
   const pingPushEnabledRef = React.useRef(
     config.highlights.pingPushNotificationsEnabled
   )
-  const doNotDisturbEnabledRef = React.useRef(
-    config.highlights.doNotDisturbEnabled
-  )
+  const doNotDisturbEnabledRef = React.useRef(doNotDisturbEnabled)
 
   const onFocusChannelRef = React.useRef(onFocusChannel)
 
@@ -131,8 +131,8 @@ export function useHighlightActivity({
   }, [config.highlights.pingPushNotificationsEnabled])
 
   React.useEffect(() => {
-    doNotDisturbEnabledRef.current = config.highlights.doNotDisturbEnabled
-  }, [config.highlights.doNotDisturbEnabled])
+    doNotDisturbEnabledRef.current = doNotDisturbEnabled
+  }, [doNotDisturbEnabled])
 
   React.useEffect(() => {
     pingOnUsernameMentionRef.current = config.highlights.pingOnUsernameMention

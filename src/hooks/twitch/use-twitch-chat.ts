@@ -29,6 +29,7 @@ import type {
 } from "@/lib/twitch/chat/chat"
 import type {
   TwitchAutomodHeldMessage,
+  TwitchChatModerationEvent,
   TwitchSelfChatState,
   TwitchSuspiciousUserMessage,
   TwitchTimelineItem,
@@ -44,6 +45,9 @@ export function useTwitchChat(options?: {
   onChatMessageRef?: React.RefObject<
     ((message: TwitchChatMessage) => void) | null
   >
+  onModerationRef?: React.RefObject<
+    ((event: TwitchChatModerationEvent) => void) | null
+  >
   onHistoricalMessagesRef?: React.RefObject<
     ((messages: TwitchChatMessage[]) => void) | null
   >
@@ -51,6 +55,7 @@ export function useTwitchChat(options?: {
   const account = options?.account ?? null
   const onAuthFailure = options?.onAuthFailure
   const onChatMessageRef = options?.onChatMessageRef
+  const onModerationRef = options?.onModerationRef
   const onHistoricalMessagesRef = options?.onHistoricalMessagesRef
 
   const hideBlockedUsersRef = React.useRef(true)
@@ -279,6 +284,7 @@ export function useTwitchChat(options?: {
     selfStatesRef,
     updateSelfState: connection.updateSelfState,
     onChatMessageRef,
+    onModerationRef,
     onTimelineItems: observeTimelineItems,
   })
 

@@ -486,6 +486,50 @@ export function SettingsSliderRow({
   )
 }
 
+export function SettingsDeferredSliderRow({
+  value,
+  onCommit,
+  formatValue,
+  ...props
+}: Omit<
+  React.ComponentProps<typeof SettingsSliderRow>,
+  "onChange" | "valueLabel"
+> & {
+  onCommit: (value: number) => void
+  formatValue?: (value: number) => React.ReactNode
+}) {
+  const [draft, setDraft] = React.useState<number | null>(null)
+  const draftRef = React.useRef<number | null>(null)
+  const current = draft ?? value
+
+  const updateDraft = (next: number | null) => {
+    draftRef.current = next
+    setDraft(next)
+  }
+
+  const commit = () => {
+    const next = draftRef.current
+    if (next === null) {
+      return
+    }
+    updateDraft(null)
+    if (next !== value) {
+      onCommit(next)
+    }
+  }
+
+  return (
+    <div onLostPointerCapture={commit} onKeyUp={commit} onBlur={commit}>
+      <SettingsSliderRow
+        {...props}
+        value={current}
+        valueLabel={formatValue?.(current)}
+        onChange={updateDraft}
+      />
+    </div>
+  )
+}
+
 // ---------------------------------------------------------------------------
 // Select / text fields
 // ---------------------------------------------------------------------------

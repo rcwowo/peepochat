@@ -71,6 +71,16 @@ export type TwitchChatRoomState = {
   timeline: TwitchTimelineItem[]
 }
 
+export type TwitchChatModerationEvent =
+  | { kind: "message"; channel: string; messageId: string }
+  | {
+      kind: "user"
+      channel: string
+      userId: string | null
+      userName: string | null
+    }
+  | { kind: "clear"; channel: string }
+
 export type TwitchSelfChatState = {
   channel: string
   roomId: string | null

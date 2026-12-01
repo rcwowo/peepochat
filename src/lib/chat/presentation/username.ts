@@ -65,15 +65,28 @@ export function getReadableUsernameColor(
   }
 
   const background = getBackgroundColor()
-  const foreground = parseCssColor(color)
-  const backdrop = background ? parseCssColor(background) : null
-  if (!foreground || !backdrop) {
+  const readable = background
+    ? getReadableColorOnBackground(color, background)
+    : null
+  if (readable === null) {
     return color
   }
 
-  const ratio = contrastRatio(foreground, backdrop)
-  if (ratio >= 4.5) {
-    USERNAME_COLOR_CACHE.set(color, color)
+  USERNAME_COLOR_CACHE.set(color, readable)
+  return readable
+}
+
+export function getReadableColorOnBackground(
+  color: string,
+  background: string
+): string | null {
+  const foreground = parseCssColor(color)
+  const backdrop = parseCssColor(background)
+  if (!foreground || !backdrop) {
+    return null
+  }
+
+  if (contrastRatio(foreground, backdrop) >= 4.5) {
     return color
   }
 
@@ -90,13 +103,10 @@ export function getReadableUsernameColor(
     adjusted.luminance = relativeLuminance(adjusted)
 
     if (contrastRatio(adjusted, backdrop) >= 4.5) {
-      const hex = rgbToHex(adjusted)
-      USERNAME_COLOR_CACHE.set(color, hex)
-      return hex
+      return rgbToHex(adjusted)
     }
   }
 
-  USERNAME_COLOR_CACHE.set(color, color)
   return color
 }
 

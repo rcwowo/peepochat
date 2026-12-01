@@ -35,8 +35,15 @@ import { shouldPreventSettingsDismiss } from "@/lib/settings/settings-portaled-l
 import { ChatPage } from "@/pages/chat-page"
 import { PlayerPage } from "@/pages/player-page"
 import { TtsSidebar } from "@/components/tts/tts-sidebar"
+import { StreamingHostProvider } from "@/lib/streaming/streaming-host-provider"
+import { useStreamingRelay } from "@/hooks/streaming/use-streaming-relay"
 import { TtsProvider } from "@/lib/tts/tts-provider"
 import { cn } from "@/lib/utils"
+
+function StreamingRelay() {
+  useStreamingRelay()
+  return null
+}
 
 function DashboardLayout() {
   const { ready, needsOnboarding, completeOnboarding } = usePeepochatSettings()
@@ -96,6 +103,9 @@ function DashboardLayout() {
     },
     []
   )
+  const openObsSettings = React.useCallback(() => {
+    openSettingsCategory("streaming-obs")
+  }, [openSettingsCategory])
   const openNotifications = React.useCallback(() => {
     handleNotificationsOpenChange(true)
   }, [handleNotificationsOpenChange])
@@ -167,6 +177,7 @@ function DashboardLayout() {
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <AppHeader
           onSettingsClick={openSettings}
+          onOpenObsSettings={openObsSettings}
           channelSidebarVisible={channelSidebarVisible}
           onChannelSidebarToggle={toggleChannelSidebar}
           notificationsOpen={notificationsOpen}
@@ -246,12 +257,15 @@ function DashboardLayout() {
 
 export function DashboardApp() {
   return (
-    <PeepochatProvider>
-      <TtsProvider>
-        <HotkeyRegistryProvider>
-          <DashboardLayout />
-        </HotkeyRegistryProvider>
-      </TtsProvider>
-    </PeepochatProvider>
+    <StreamingHostProvider>
+      <PeepochatProvider>
+        <StreamingRelay />
+        <TtsProvider>
+          <HotkeyRegistryProvider>
+            <DashboardLayout />
+          </HotkeyRegistryProvider>
+        </TtsProvider>
+      </PeepochatProvider>
+    </StreamingHostProvider>
   )
 }
