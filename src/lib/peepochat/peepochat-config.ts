@@ -27,6 +27,13 @@ import {
   type TtsSoundEffectAudioBackup,
 } from "@/lib/tts/tts-db"
 import {
+  createDefaultStreamingConfig,
+  mergeRestoredStreamingConfig,
+  normalizeStreamingConfig,
+  sanitizeStreamingConfigForExport,
+  type StreamingConfig,
+} from "@/lib/streaming/streaming-config"
+import {
   createDefaultMessageQuickActionOrder,
   normalizeMessageQuickActionOrder,
   type MessageQuickActionId,
@@ -306,6 +313,9 @@ const appConfigSchema = z.object({
   }),
   player: playerSchema,
   tts: z.unknown().transform((value): TtsConfig => normalizeTtsConfig(value)),
+  streaming: z
+    .unknown()
+    .transform((value): StreamingConfig => normalizeStreamingConfig(value)),
 })
 
 const backupEnvelopeSchema = z.object({
@@ -458,6 +468,7 @@ export function createDefaultConfig(): AppConfig {
       entries: [],
     },
     tts: createDefaultTtsConfig(),
+    streaming: createDefaultStreamingConfig(),
   }
 }
 
@@ -965,10 +976,18 @@ export function parseBackupPreview(payload: string): BackupPreview {
 
 /** Keep an active session when restoring a backup for the same Twitch account. */
 export function mergeRestoredConfig(
-  restored: AppConfig,
+  restoredConfig: AppConfig,
   existing: AppConfig,
   envClientId = ""
 ): AppConfig {
+  const streaming = mergeRestoredStreamingConfig(
+    restoredConfig.streaming,
+    existing.streaming
+  )
+  const restored =
+    streaming === restoredConfig.streaming
+      ? restoredConfig
+      : { ...restoredConfig, streaming }
   const restoredAccount = restored.twitch.account
   if (!restoredAccount) {
     return restored
@@ -1405,6 +1424,7 @@ export function normalizeConfig(config: AppConfig): AppConfig {
     highlights,
     nicknames,
     tts: normalizeTtsConfig(config.tts),
+    streaming: normalizeStreamingConfig(config.streaming),
     layout: {
       activeSplitId,
       splits,
@@ -1414,9 +1434,10 @@ export function normalizeConfig(config: AppConfig): AppConfig {
 }
 
 function sanitizeConfigForExport(config: AppConfig): AppConfigBackup {
+  const streaming = sanitizeStreamingConfigForExport(config.streaming)
   const account = config.twitch.account
   if (!account) {
-    return config
+    return { ...config, streaming }
   }
 
   const {
@@ -1428,6 +1449,7 @@ function sanitizeConfigForExport(config: AppConfig): AppConfigBackup {
 
   return {
     ...config,
+    streaming,
     twitch: {
       ...config.twitch,
       account: accountExport,

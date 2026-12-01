@@ -1,11 +1,13 @@
 import {
   AudioLinesIcon,
+  CableIcon,
   BellIcon,
   CircleHelpIcon,
   CodeIcon,
   DatabaseIcon,
   InfoIcon,
   MessageSquareIcon,
+  MessageSquareShareIcon,
   MonitorPlayIcon,
   PaintbrushIcon,
   ScrollTextIcon,
@@ -26,6 +28,8 @@ export type SettingsCategory =
   | "highlights"
   | "player"
   | "data"
+  | "streaming-obs"
+  | "streaming-chat-overlay"
   | "tts-speech"
   | "tts-voices"
   | "tts-sounds"
@@ -93,6 +97,23 @@ export const PREFERENCE_CATEGORIES: SettingsCategoryEntry[] = [
     : []),
 ]
 
+export const STREAMING_CATEGORIES: SettingsCategoryEntry[] = [
+  {
+    id: "streaming-obs",
+    label: "OBS Connection",
+    icon: CableIcon,
+    description:
+      "How Peepochat connects to the WebSocket server that's built into OBS.",
+  },
+  {
+    id: "streaming-chat-overlay",
+    label: "Chat Overlay",
+    icon: MessageSquareShareIcon,
+    description:
+      "Show chat on your stream with a browser source that updates as you change these settings.",
+  },
+]
+
 export const TTS_CATEGORIES: SettingsCategoryEntry[] = [
   {
     id: "tts-speech",
@@ -127,6 +148,8 @@ export const TTS_CATEGORY_IDS = new Set<SettingsCategory>(
   TTS_CATEGORIES.map((category) => category.id)
 )
 
+export const STREAMING_INFO =
+  "Tools for streamers. Peepochat talks to your overlays through OBS, so they only work while both are open."
 export const CHATVOICE_INFO =
   "Chatvoice reads chat messages in a channel aloud, giving each chatter their own voice. Start it from a channel's options menu."
 export const CHATVOICE_UNAVAILABLE_INFO =
@@ -139,6 +162,11 @@ export const NAV_GROUPS: {
   unavailableInfo?: string
 }[] = [
   { label: "Preferences", categories: PREFERENCE_CATEGORIES },
+  {
+    label: "Streaming",
+    categories: STREAMING_CATEGORIES,
+    info: STREAMING_INFO,
+  },
   {
     label: "Chatvoice",
     categories: TTS_CATEGORIES,

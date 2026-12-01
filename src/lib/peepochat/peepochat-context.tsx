@@ -26,6 +26,7 @@ import type {
 import type { WatchInstance } from "@/lib/player/watch-state"
 import type {
   TwitchAutomodHeldMessage,
+  TwitchChatModerationEvent,
   TwitchChatRoomState,
   TwitchSelfChatState,
   TwitchSuspiciousUserMessage,
@@ -50,6 +51,8 @@ export type PeepochatConfigContextValue = {
   importChatvoiceBackup: ReturnType<
     typeof usePeepochatConfig
   >["importChatvoiceBackup"]
+  doNotDisturbEnabled: boolean
+  setDoNotDisturb: (enabled: boolean) => void
   account: TwitchAccount | null
   oauthBusy: boolean
   isOAuthConfigured: boolean
@@ -162,6 +165,9 @@ export type PeepochatChatContextValue = {
   ) => () => void
   subscribeToChatMessages: (
     listener: (message: TwitchChatMessage) => void
+  ) => () => void
+  subscribeToChatModeration: (
+    listener: (event: TwitchChatModerationEvent) => void
   ) => () => void
   replayPendingComposerNotice: (channel: string) => void
   dismissComposerNotice: (notice: { channel: string; id: string }) => void

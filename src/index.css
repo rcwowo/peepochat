@@ -383,6 +383,13 @@
   html {
     @apply font-sans;
   }
+
+  html[data-overlay],
+  html[data-overlay] body {
+    color-scheme: normal;
+    background: transparent;
+    overflow: hidden;
+  }
 }
 
 @layer components {
@@ -618,6 +625,70 @@
 
   .chat-announcement-body {
     background: var(--chat-announcement-background);
+  }
+}
+
+@layer components {
+  .chat-overlay {
+    --chat-badge-size: calc(var(--chat-font-size) * 18 / 13);
+    --chat-message-foreground: oklch(1 0 0);
+    --chat-colon: oklch(1 0 0);
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    align-items: flex-start;
+    gap: calc(var(--chat-font-size) * 0.25);
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    padding: calc(var(--chat-font-size) * 0.5);
+    color: var(--chat-message-foreground);
+    font-size: var(--chat-font-size);
+    font-weight: 500;
+    line-height: var(--chat-line-height);
+  }
+
+  .chat-overlay[data-text-style="shadow"] {
+    text-shadow:
+      0 0.06em 0.1em oklch(0 0 0 / 90%),
+      0 0 0.25em oklch(0 0 0 / 70%);
+  }
+
+  .chat-overlay[data-text-style="outline"] {
+    paint-order: stroke fill;
+    -webkit-text-stroke: 0.18em oklch(0 0 0);
+  }
+
+  .chat-overlay-message {
+    flex-shrink: 0;
+    max-width: 100%;
+    padding: calc(
+        var(--chat-font-size) * 0.2 + var(--chat-message-extra-padding-block)
+      )
+      calc(var(--chat-font-size) * 0.5);
+    border-radius: calc(var(--chat-font-size) * 0.4);
+    overflow-wrap: anywhere;
+  }
+
+  .chat-overlay-reply {
+    display: flex;
+    align-items: center;
+    gap: 0.35em;
+    font-size: 0.75em;
+    opacity: 0.85;
+  }
+}
+
+@keyframes chat-overlay-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 0.5em, 0);
+  }
+}
+
+@keyframes chat-overlay-exit {
+  to {
+    opacity: 0;
   }
 }
 

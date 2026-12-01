@@ -15,12 +15,14 @@ import {
 
 export function AppHeader({
   onSettingsClick,
+  onOpenObsSettings,
   channelSidebarVisible,
   onChannelSidebarToggle,
   notificationsOpen,
   onNotificationsOpenChange,
 }: {
   onSettingsClick: () => void
+  onOpenObsSettings: () => void
   channelSidebarVisible: boolean
   onChannelSidebarToggle: () => void
   notificationsOpen: boolean
@@ -58,7 +60,7 @@ export function AppHeader({
               : "Show channel sidebar"}
           </TooltipContent>
         </Tooltip>
-        <AccountMenu />
+        <AccountMenu onOpenObsSettings={onOpenObsSettings} />
       </div>
       <div className="flex items-center gap-2">
         <ChannelSearch />

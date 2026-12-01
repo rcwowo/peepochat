@@ -108,6 +108,10 @@ function customConfig(): AppConfig {
       pings: [{ id: "ping-1", pattern: "hello", notify: false }],
     },
     player: { mode: "sidebar", multiAudio: "all", desktopSizePercent: 60 },
+    streaming: {
+      obs: { enabled: true, port: 4460 },
+      chatOverlay: { fontSizePx: 32, hiddenUsers: ["nightbot"] },
+    },
     tts: {
       textTemplate: "{user}: {message}",
       maxQueueSize: 25,
@@ -837,6 +841,24 @@ describe("backup export and import", () => {
     expect(payload).not.toContain("super-secret-token")
     expect(payload).not.toContain("secret-client")
     expect(payload).not.toContain("accessTokenExpiresAt")
+  })
+
+  test("export never includes the OBS password", async () => {
+    const config = customConfig()
+    config.streaming.obs.password = "obs-secret"
+    expect(await exportConfigBackup(config)).not.toContain("obs-secret")
+
+    config.twitch.account = null
+    expect(await exportConfigBackup(config)).not.toContain("obs-secret")
+  })
+
+  test("restoring a backup keeps the OBS password for the same server", async () => {
+    const config = customConfig()
+    config.streaming.obs.password = "obs-secret"
+    const restored = importConfigBackup(await exportConfigBackup(config))
+
+    expect(restored.streaming.obs.password).toBe("")
+    expect(mergeRestoredConfig(restored, config)).toEqual(config)
   })
 
   test("export then import round-trips every setting except credentials", async () => {

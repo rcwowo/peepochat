@@ -60,7 +60,8 @@ const INCLUDED_IN_BACKUP: {
   {
     icon: SlidersHorizontalIcon,
     title: "Preferences",
-    description: "Appearance, chat, player, and notification settings.",
+    description:
+      "Appearance, chat, player, notification, and streaming settings.",
   },
   {
     icon: BellRingIcon,
@@ -195,8 +196,8 @@ function ExportCard() {
         </ul>
         <p className="mt-3 flex gap-2 border-t border-border/60 pt-2.5 text-xs leading-snug text-muted-foreground">
           <ShieldCheckIcon className="mt-px size-3.5 shrink-0" aria-hidden />
-          Sign-in tokens are never saved in backups. You'll need to sign in
-          again when restoring on a new browser.
+          Sign-in tokens and your OBS password are never saved in backups.
+          You'll need to enter them again when restoring on a new browser.
         </p>
       </div>
     </div>
