@@ -507,7 +507,13 @@ export function ChannelSearch() {
   } = usePeepochatChat()
 
   const query = serializeChatSearchQuery(filters, remainder)
+  const deferredQuery = React.useDeferredValue(query)
   const parsed = React.useMemo(() => parseChatSearchQuery(query), [query])
+  const deferredParsed = React.useMemo(
+    () =>
+      deferredQuery === query ? parsed : parseChatSearchQuery(deferredQuery),
+    [deferredQuery, parsed, query]
+  )
   const savedChannelLogins = React.useMemo(
     () =>
       new Set(channels.map((channel) => normalizeChannelLogin(channel.login))),
@@ -540,7 +546,28 @@ export function ChannelSearch() {
       resolveSearchChannelLogins(parsed, defaultChannelLogins, knownChannels),
     [defaultChannelLogins, knownChannels, parsed]
   )
+  const deferredSearchChannelLogins = React.useMemo(
+    () =>
+      deferredParsed === parsed
+        ? searchChannelLogins
+        : resolveSearchChannelLogins(
+            deferredParsed,
+            defaultChannelLogins,
+            knownChannels
+          ),
+    [
+      defaultChannelLogins,
+      deferredParsed,
+      knownChannels,
+      parsed,
+      searchChannelLogins,
+    ]
+  )
   const timelines = useSearchTimelines(searchChannelLogins, open)
+  const deferredTimelines = useSearchTimelines(
+    deferredSearchChannelLogins,
+    open
+  )
   const token = React.useMemo(
     () => getChatSearchTokenAtCursor(remainder, cursor),
     [cursor, remainder]
@@ -585,8 +612,8 @@ export function ChannelSearch() {
     () =>
       updateChatSearchResults(searchResultsCache, {
         open,
-        parsed,
-        timelines,
+        parsed: deferredParsed,
+        timelines: deferredTimelines,
         includeDeleted: config.chat.deletedMessagesBehavior !== "remove",
         hideBlockedUsers,
         getNicknameByLogin,
@@ -604,14 +631,14 @@ export function ChannelSearch() {
     [
       config.chat.deletedMessagesBehavior,
       config.chat.gifMessageAppearance,
+      deferredParsed,
+      deferredTimelines,
       getNicknameByLogin,
       hideBlockedUsers,
       isUserBlocked,
       nicknamesKey,
       open,
-      parsed,
       searchResultsCache,
-      timelines,
     ]
   )
 
@@ -1244,7 +1271,7 @@ export function ChannelSearch() {
                         results={results}
                         showChannelLabels={showChannelLabels}
                         channelLabels={channelLabels}
-                        scrollKey={query}
+                        scrollKey={deferredQuery}
                         onJumpToMessage={jumpToMessage}
                       />
                     </div>

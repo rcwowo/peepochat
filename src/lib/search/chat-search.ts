@@ -1,7 +1,7 @@
 import type { PingMatchRange } from "@/lib/highlights/highlight-rules"
 import { findMessageUrls } from "@/lib/peepochat/peepochat-config"
 import { textHasChatMention } from "@/lib/chat/presentation/mentions"
-import { isTimelineAppend } from "@/lib/chat/presentation/timeline-prefix"
+import { getTimelineWindowShift } from "@/lib/chat/presentation/timeline-prefix"
 import { normalizeChannelLogin } from "@/lib/twitch/channel/channel"
 import type {
   TwitchBadge,
@@ -860,25 +860,34 @@ function entryMatchesHas(
     : definition.matchSystem(entry.message)
 }
 
-function findKeywordRanges(text: string, keyword: string): PingMatchRange[] {
-  if (!keyword || !text) {
+function compileKeywordRegExp(keyword: string): RegExp {
+  const escaped = escapeRegExp(keyword)
+  try {
+    return new RegExp(escaped, "giu")
+  } catch {
+    return new RegExp(escaped, "gi")
+  }
+}
+
+function findKeywordRangesWithPattern(
+  text: string,
+  pattern: RegExp
+): PingMatchRange[] {
+  if (!text) {
     return []
   }
 
-  const escaped = escapeRegExp(keyword)
-  let pattern: RegExp
-  try {
-    pattern = new RegExp(escaped, "giu")
-  } catch {
-    pattern = new RegExp(escaped, "gi")
-  }
-
   const ranges: PingMatchRange[] = []
-  for (const match of text.matchAll(pattern)) {
-    const start = match.index ?? 0
+  pattern.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(text)) !== null) {
+    const length = match[0].length
+    if (length === 0) {
+      break
+    }
     ranges.push({
-      start,
-      end: start + match[0].length,
+      start: match.index,
+      end: match.index + length,
     })
   }
 
@@ -893,6 +902,7 @@ export function findKeywordHighlightRanges(
     return []
   }
 
+  const patterns = new Map<string, RegExp>()
   const ranges: PingMatchRange[] = []
 
   for (const keyword of keywords) {
@@ -900,7 +910,13 @@ export function findKeywordHighlightRanges(
       continue
     }
 
-    const found = findKeywordRanges(text, keyword)
+    let pattern = patterns.get(keyword)
+    if (!pattern) {
+      pattern = compileKeywordRegExp(keyword)
+      patterns.set(keyword, pattern)
+    }
+
+    const found = findKeywordRangesWithPattern(text, pattern)
     if (found.length === 0) {
       return null
     }
@@ -944,6 +960,7 @@ type CompiledChatSearchQuery = {
   excludeTypes: ChatSearchHasDefinition[]
   includeContent: ChatSearchHasDefinition[]
   excludeContent: ChatSearchHasDefinition[]
+  keywordPatterns: Map<string, RegExp>
 }
 
 const compiledChatSearchQueries = new WeakMap<
@@ -959,6 +976,13 @@ function compileChatSearchQuery(
     return cached
   }
 
+  const keywordPatterns = new Map<string, RegExp>()
+  for (const keyword of parsed.keywords) {
+    if (keyword && !keywordPatterns.has(keyword)) {
+      keywordPatterns.set(keyword, compileKeywordRegExp(keyword))
+    }
+  }
+
   const compiled: CompiledChatSearchQuery = {
     unsatisfiable: false,
     includeFrom: [],
@@ -969,6 +993,7 @@ function compileChatSearchQuery(
     excludeTypes: [],
     includeContent: [],
     excludeContent: [],
+    keywordPatterns,
   }
   let includeFromCount = 0
   let includeRoleCount = 0
@@ -1115,13 +1140,18 @@ function getChatSearchDisplayName(
   return nickname || message.displayName
 }
 
-function textContainsKeyword(text: string | null | undefined, keyword: string) {
-  return Boolean(text) && findKeywordRanges(text!, keyword).length > 0
+function textContainsKeyword(text: string | null | undefined, pattern: RegExp) {
+  if (!text) {
+    return false
+  }
+  pattern.lastIndex = 0
+  return pattern.test(text)
 }
 
 function systemMessageMatchesKeywords(
   message: TwitchSystemMessage,
   keywords: string[],
+  keywordPatterns: Map<string, RegExp>,
   options: ChatSearchMatchOptions | undefined
 ) {
   const actorNickname = message.actor
@@ -1140,16 +1170,22 @@ function systemMessageMatchesKeywords(
     targetNickname,
   ]
 
-  return keywords.every(
-    (keyword) =>
-      !keyword ||
-      haystacks.some((haystack) => textContainsKeyword(haystack, keyword))
-  )
+  return keywords.every((keyword) => {
+    if (!keyword) {
+      return true
+    }
+    const pattern = keywordPatterns.get(keyword)
+    if (!pattern) {
+      return true
+    }
+    return haystacks.some((haystack) => textContainsKeyword(haystack, pattern))
+  })
 }
 
 function matchChatMessageKeywords(
   message: TwitchChatMessage,
   keywords: string[],
+  keywordPatterns: Map<string, RegExp>,
   options: ChatSearchMatchOptions | undefined
 ): ChatSearchResult | null {
   if (keywords.length === 0) {
@@ -1169,10 +1205,17 @@ function matchChatMessageKeywords(
     if (!keyword) {
       continue
     }
+    const pattern = keywordPatterns.get(keyword)
+    if (!pattern) {
+      continue
+    }
 
-    const textRanges = findKeywordRanges(message.text, keyword)
-    const displayRanges = findKeywordRanges(datasetDisplayName, keyword)
-    const loginRanges = findKeywordRanges(message.userName, keyword)
+    const textRanges = findKeywordRangesWithPattern(message.text, pattern)
+    const displayRanges = findKeywordRangesWithPattern(
+      datasetDisplayName,
+      pattern
+    )
+    const loginRanges = findKeywordRangesWithPattern(message.userName, pattern)
 
     if (
       textRanges.length === 0 &&
@@ -1206,28 +1249,50 @@ export function matchChatSearchEntry(
   parsed: ParsedChatSearchQuery,
   options?: ChatSearchMatchOptions
 ): ChatSearchResult | null {
-  if (!entryMatchesFilters(entry, compileChatSearchQuery(parsed))) {
+  const compiled = compileChatSearchQuery(parsed)
+  if (!entryMatchesFilters(entry, compiled)) {
     return null
   }
 
   if (entry.kind === "system") {
-    return systemMessageMatchesKeywords(entry.message, parsed.keywords, options)
+    return systemMessageMatchesKeywords(
+      entry.message,
+      parsed.keywords,
+      compiled.keywordPatterns,
+      options
+    )
       ? { kind: "system", message: entry.message }
       : null
   }
 
-  return matchChatMessageKeywords(entry.message, parsed.keywords, options)
+  return matchChatMessageKeywords(
+    entry.message,
+    parsed.keywords,
+    compiled.keywordPatterns,
+    options
+  )
 }
 
 function compareChatSearchResults(
   left: ChatSearchResult,
   right: ChatSearchResult
 ) {
-  const byTime = right.message.receivedAt.localeCompare(left.message.receivedAt)
-  if (byTime !== 0) {
-    return byTime
+  const leftTime = left.message.receivedAt
+  const rightTime = right.message.receivedAt
+  if (leftTime !== rightTime) {
+    return leftTime < rightTime ? 1 : -1
   }
-  return right.message.id.localeCompare(left.message.id)
+  const leftId = left.message.id
+  const rightId = right.message.id
+  if (leftId !== rightId) {
+    return leftId < rightId ? 1 : -1
+  }
+  const leftChannel = left.message.channel
+  const rightChannel = right.message.channel
+  if (leftChannel !== rightChannel) {
+    return leftChannel < rightChannel ? -1 : 1
+  }
+  return 0
 }
 
 export function searchChatEntries(
@@ -1344,39 +1409,98 @@ export function updateChatSearchResults(
     isSystemHidden,
   }
   const effectiveNicknamesKey = nicknamesKey ?? null
-  const canAppend =
+  const cacheCompatible =
     cache.parsed === parsed &&
     cache.includeDeleted === includeDeleted &&
     cache.hideBlockedUsers === hideBlockedUsers &&
     cache.nicknamesKey === effectiveNicknamesKey &&
-    cache.timelines.length === timelines.length &&
-    cache.timelines.every((timeline, index) => {
-      const next = timelines[index]
-      return (
-        next === timeline || (next != null && isTimelineAppend(timeline, next))
-      )
-    })
+    cache.timelines.length === timelines.length
 
-  let results: ChatSearchResult[]
-  if (canAppend) {
-    const appended: ChatSearchEntry[] = []
+  let shifts: Array<{ dropped: number; addedFrom: number }> | null = null
+  if (cacheCompatible) {
+    shifts = []
     for (let index = 0; index < timelines.length; index += 1) {
-      const previous = cache.timelines[index] ?? []
-      const next = timelines[index] ?? []
-      if (next.length <= previous.length) {
+      const previous = cache.timelines[index]
+      const next = timelines[index]
+      if (!previous || !next) {
+        shifts = null
+        break
+      }
+      if (next === previous) {
+        shifts.push({ dropped: 0, addedFrom: next.length })
         continue
       }
-      for (const entry of collectChatSearchEntries(
-        next.slice(previous.length),
-        collectOptions
-      )) {
-        appended.push(entry)
+      const shift = getTimelineWindowShift(previous, next)
+      if (!shift) {
+        shifts = null
+        break
+      }
+      let overlapUnchanged = true
+      for (let offset = 0; offset < shift.addedFrom; offset += 1) {
+        if (previous[shift.dropped + offset] !== next[offset]) {
+          overlapUnchanged = false
+          break
+        }
+      }
+      if (!overlapUnchanged) {
+        shifts = null
+        break
+      }
+      shifts.push(shift)
+    }
+  }
+
+  let results: ChatSearchResult[]
+  if (shifts) {
+    const evictedKeys = new Set<string>()
+    const appended: ChatSearchEntry[] = []
+
+    for (let index = 0; index < timelines.length; index += 1) {
+      const previous = cache.timelines[index]!
+      const next = timelines[index]!
+      const shift = shifts[index]!
+
+      for (
+        let droppedIndex = 0;
+        droppedIndex < shift.dropped;
+        droppedIndex += 1
+      ) {
+        const entry = previous[droppedIndex]
+        if (
+          entry &&
+          (entry.kind === "chat" ||
+            (entry.kind === "system" &&
+              isChatSearchSystemMessage(entry.message)))
+        ) {
+          evictedKeys.add(`${entry.message.channel}:${entry.message.id}`)
+        }
+      }
+
+      if (shift.addedFrom < next.length) {
+        for (const entry of collectChatSearchEntries(
+          next.slice(shift.addedFrom),
+          collectOptions
+        )) {
+          appended.push(entry)
+        }
       }
     }
-    results = mergeChatSearchResults(
-      cache.results,
-      searchChatEntries(appended, parsed, { getNicknameByLogin })
-    )
+
+    const retained =
+      evictedKeys.size > 0
+        ? cache.results.filter(
+            (result) =>
+              !evictedKeys.has(`${result.message.channel}:${result.message.id}`)
+          )
+        : cache.results
+
+    results =
+      appended.length > 0
+        ? mergeChatSearchResults(
+            retained,
+            searchChatEntries(appended, parsed, { getNicknameByLogin })
+          )
+        : retained
   } else {
     results = searchChatEntries(
       collectChatSearchEntriesFromTimelines(timelines, collectOptions),
