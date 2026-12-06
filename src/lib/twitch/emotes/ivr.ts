@@ -1,4 +1,8 @@
 import { devLoggedFetch } from "@/lib/dev-logger"
+import {
+  createRequestSignal,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+} from "@/lib/twitch/auth/helix-fetch"
 
 export type IvrTwitchEmote = {
   channelName: string | null
@@ -52,7 +56,8 @@ export async function fetchTwitchEmoteFromIvr(
   }
 
   const request = devLoggedFetch(
-    `https://api.ivr.fi/v2/twitch/emotes/${encodeURIComponent(normalizedId)}?id=true`
+    `https://api.ivr.fi/v2/twitch/emotes/${encodeURIComponent(normalizedId)}?id=true`,
+    { signal: createRequestSignal(DEFAULT_REQUEST_TIMEOUT_MS) }
   )
     .then(async (response) => {
       if (!response.ok) {

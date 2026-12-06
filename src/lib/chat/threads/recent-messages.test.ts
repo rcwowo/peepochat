@@ -170,4 +170,19 @@ describe("fetchRecentMessages", () => {
       messages: [],
     })
   })
+
+  test("aborts stalled requests when timeout expires", async () => {
+    spyOn(globalThis, "fetch").mockImplementation(((_, init) => {
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(
+            init.signal?.reason ?? new DOMException("Timed out", "TimeoutError")
+          )
+        })
+      })
+    }) as typeof fetch)
+
+    const outcome = await fetchRecentMessages("room", 50, { timeoutMs: 15 })
+    expect(outcome.status).toBe("error")
+  })
 })

@@ -1,4 +1,8 @@
 import { devLoggedFetch } from "@/lib/dev-logger"
+import {
+  createRequestSignal,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+} from "@/lib/twitch/auth/helix-fetch"
 import { LIVE_MESSAGES_PER_CHANNEL_DEFAULT } from "@/lib/peepochat/peepochat-config"
 import { normalizeChannelLogin } from "@/lib/twitch/channel/channel"
 import {
@@ -72,7 +76,8 @@ export function createRecentMessagesStatusMessage(
  */
 export async function fetchRecentMessages(
   channelLogin: string,
-  limit = RECENT_MESSAGES_DEFAULT_LIMIT
+  limit = RECENT_MESSAGES_DEFAULT_LIMIT,
+  options?: { signal?: AbortSignal; timeoutMs?: number }
 ): Promise<RecentMessagesFetchOutcome> {
   const login = normalizeChannelLogin(channelLogin)
   if (!login) {
@@ -86,7 +91,12 @@ export async function fetchRecentMessages(
   try {
     const response = await devLoggedFetch(
       url,
-      undefined,
+      {
+        signal: createRequestSignal(
+          options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+          options?.signal
+        ),
+      },
       `recent-messages:${login}`
     )
 

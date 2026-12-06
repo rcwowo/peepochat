@@ -1,4 +1,8 @@
 import { devLoggedFetch } from "@/lib/dev-logger"
+import {
+  createRequestSignal,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+} from "@/lib/twitch/auth/helix-fetch"
 
 const IVR_BASE_URL = "https://api.ivr.fi/v2/twitch"
 
@@ -69,7 +73,8 @@ export async function fetchIvrTwitchSubage({
   }
 
   const response = await devLoggedFetch(
-    `${IVR_BASE_URL}/subage/${encodeURIComponent(user)}/${encodeURIComponent(channel)}`
+    `${IVR_BASE_URL}/subage/${encodeURIComponent(user)}/${encodeURIComponent(channel)}`,
+    { signal: createRequestSignal(DEFAULT_REQUEST_TIMEOUT_MS) }
   )
 
   if (response.status === 404) {
@@ -95,7 +100,9 @@ export async function fetchIvrTwitchUserProfile({
   const url = new URL(`${IVR_BASE_URL}/user`)
   url.searchParams.set("login", login)
 
-  const response = await devLoggedFetch(url)
+  const response = await devLoggedFetch(url, {
+    signal: createRequestSignal(DEFAULT_REQUEST_TIMEOUT_MS),
+  })
   if (response.status === 404) {
     return null
   }
@@ -138,7 +145,8 @@ export async function fetchIvrTwitchModVip(
   }
 
   const response = await devLoggedFetch(
-    `${IVR_BASE_URL}/modvip/${encodeURIComponent(channel)}`
+    `${IVR_BASE_URL}/modvip/${encodeURIComponent(channel)}`,
+    { signal: createRequestSignal(DEFAULT_REQUEST_TIMEOUT_MS) }
   )
 
   if (response.status === 404) {

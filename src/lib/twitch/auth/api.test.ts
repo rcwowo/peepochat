@@ -211,7 +211,12 @@ describe("fetchTwitchUsersById", () => {
 
   test("fails if any chunk fails", async () => {
     const ids = Array.from({ length: 101 }, (_, index) => `${index}`)
-    mockFetch(jsonResponse({ data: [] }), jsonResponse({}, 503))
+    mockFetch(
+      jsonResponse({ data: [] }),
+      jsonResponse({}, 503),
+      jsonResponse({}, 503),
+      jsonResponse({}, 503)
+    )
     expect(
       (await caught(fetchTwitchUsersById(ids, TOKEN, CLIENT))).status
     ).toBe(503)
@@ -277,6 +282,8 @@ describe("paginated endpoints", () => {
   test("fetchTwitchFollowedChannels stops on an error mid-pagination", async () => {
     mockFetch(
       jsonResponse({ data: [], pagination: { cursor: "c" } }),
+      jsonResponse({}, 500),
+      jsonResponse({}, 500),
       jsonResponse({}, 500)
     )
     const error = await caught(
@@ -439,6 +446,18 @@ describe("moderation error handling", () => {
       jsonResponse({}, 429, { "Retry-After": "Thu, 01 Jan 2026 00:00:10 GMT" })
     )
     expect((await caught(deleteMessage())).retryAfterMs).toBe(10_000)
+  })
+
+  test("parses Ratelimit-Reset epoch seconds on 429 responses", async () => {
+    setSystemTime(new Date("2026-01-01T00:00:00Z"))
+    const resetEpoch = Math.floor(Date.parse("2026-01-01T00:00:15Z") / 1000)
+    mockFetch(
+      jsonResponse({}, 429, {
+        "Ratelimit-Remaining": "0",
+        "Ratelimit-Reset": String(resetEpoch),
+      })
+    )
+    expect((await caught(deleteMessage())).retryAfterMs).toBe(15_000)
   })
 
   test("falls back to the default message for a non-JSON error body", async () => {
