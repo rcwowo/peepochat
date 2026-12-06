@@ -102,11 +102,68 @@ describe("validateTwitchToken", () => {
   })
 
   test("rejects an invalid or expired token with status 401", async () => {
-    mockFetch(
+    const fetchMock = mockFetch(
       jsonResponse({ status: 401, message: "invalid access token" }, 401)
     )
     const error = await caught(validateTwitchToken(TOKEN))
     expect(error.status).toBe(401)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  test("uses a non-expiry error message for non-401 failures", async () => {
+    setSystemTime(new Date("2026-01-01T00:00:00Z"))
+    mockFetch(
+      jsonResponse({ message: "rate limited" }, 429, {
+        "Ratelimit-Reset": String(
+          Math.floor(Date.parse("2026-01-01T00:01:00Z") / 1000)
+        ),
+      })
+    )
+    const error = await caught(validateTwitchToken(TOKEN))
+    expect(error.status).toBe(429)
+    expect(error.retryAfterMs).toBe(60_000)
+    expect(error.message).not.toMatch(/invalid or expired/i)
+  })
+
+  test("retries transient 5xx responses before succeeding", async () => {
+    const fetchMock = mockFetch(
+      jsonResponse({}, 503),
+      jsonResponse({
+        client_id: "cid",
+        login: "viewer",
+        user_id: "1",
+        expires_in: 3600,
+      })
+    )
+
+    const result = await validateTwitchToken(TOKEN)
+    expect(result.login).toBe("viewer")
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  test("passes a timeout signal to /validate", async () => {
+    const fetchMock = spyOn(globalThis, "fetch").mockImplementation(((
+      _,
+      init
+    ) => {
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(
+            init.signal?.reason ?? new DOMException("Timeout", "TimeoutError")
+          )
+        })
+      })
+    }) as typeof fetch)
+
+    const controller = new AbortController()
+    const promise = validateTwitchToken(TOKEN, {
+      signal: controller.signal,
+      timeoutMs: 20,
+    })
+    controller.abort(new DOMException("Cancelled", "AbortError"))
+
+    await expect(promise).rejects.toThrow()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 })
 

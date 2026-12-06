@@ -61,21 +61,28 @@ export class TwitchApiError extends Error {
 }
 
 export async function validateTwitchToken(
-  accessToken: string
+  accessToken: string,
+  options?: { signal?: AbortSignal; timeoutMs?: number }
 ): Promise<TwitchValidatedToken> {
-  const response = await devLoggedFetch(
-    "https://id.twitch.tv/oauth2/validate",
-    {
-      headers: {
-        Authorization: `OAuth ${accessToken}`,
-      },
-    }
-  )
+  const response = await helixFetch("https://id.twitch.tv/oauth2/validate", {
+    headers: {
+      Authorization: `OAuth ${accessToken}`,
+    },
+    signal: options?.signal,
+    timeoutMs: options?.timeoutMs,
+    notifyAuthInvalidation: false,
+    label: "twitch:validate",
+  })
 
   if (!response.ok) {
+    if (response.status === 401) {
+      throw new TwitchApiError("Twitch token is invalid or expired.", 401)
+    }
+
     throw new TwitchApiError(
-      "Twitch token is invalid or expired.",
-      response.status
+      `Twitch token validation failed (${response.status}).`,
+      response.status,
+      parseRetryAfterMs(response)
     )
   }
 

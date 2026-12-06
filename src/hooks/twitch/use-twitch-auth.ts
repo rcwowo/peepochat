@@ -5,6 +5,10 @@ import type { AppConfig, TwitchAccount } from "@/lib/peepochat/peepochat-config"
 import { getAccount } from "@/lib/peepochat/peepochat-config"
 import { fetchIvrTwitchUserProfile } from "@/lib/ivr/ivr-api"
 import {
+  resetTwitchAuthInvalidation,
+  subscribeToTwitchAuthInvalidation,
+} from "@/lib/twitch/auth/helix-fetch"
+import {
   TwitchApiError,
   fetchTwitchUser,
   revokeTwitchToken,
@@ -172,6 +176,7 @@ export function useTwitchAuth({
         accessTokenExpiresAt: Date.now() + validated.expiresIn * 1000,
       }
 
+      resetTwitchAuthInvalidation()
       updateConfig((current) => ({
         ...current,
         twitch: {
@@ -256,13 +261,6 @@ export function useTwitchAuth({
         }
       } catch (error) {
         if (error instanceof TwitchApiError && error.status === 401) {
-          invalidateSession("expired")
-          return
-        }
-        if (
-          error instanceof Error &&
-          /invalid or expired/i.test(error.message)
-        ) {
           invalidateSession("expired")
         }
       } finally {
@@ -349,12 +347,21 @@ export function useTwitchAuth({
   }, [account, sessionExpired, verifyStoredSession])
 
   React.useEffect(() => {
+    return subscribeToTwitchAuthInvalidation((failedToken) => {
+      if (accountRef.current?.accessToken === failedToken) {
+        invalidateSession("expired")
+      }
+    })
+  }, [invalidateSession])
+
+  React.useEffect(() => {
     if (!sessionExpired) {
       toast.dismiss("twitch-session-expired")
     }
   }, [sessionExpired])
 
   const logout = React.useCallback(() => {
+    resetTwitchAuthInvalidation()
     clearAccount()
     revokeAccountToken()
   }, [clearAccount, revokeAccountToken])
