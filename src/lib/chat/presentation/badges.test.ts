@@ -9,6 +9,7 @@ import {
 } from "bun:test"
 
 import {
+  MAX_CACHED_CHANNEL_BADGE_SETS,
   buildBadgeCatalog,
   loadChannelBadgeCatalog,
   loadGlobalBadgeCatalog,
@@ -191,5 +192,62 @@ describe("loadChannelBadgeCatalog", () => {
     const refetched = await loadChannelBadgeCatalog("123", "token", "client")
     expect([...refetched.keys()]).toEqual(["subscriber:3"])
     expect(String(fetchSpy.mock.calls[0]![0])).toContain("broadcaster_id=123")
+  })
+
+  test("evicts least-recently-used channel badge cache entries above the LRU cap", async () => {
+    setSystemTime(new Date(NOW))
+    mockFetch(helixPayload("subscriber", "1"))
+
+    for (let i = 0; i < MAX_CACHED_CHANNEL_BADGE_SETS; i += 1) {
+      await loadChannelBadgeCatalog(`room-${i}`, "token", "client")
+    }
+
+    await loadChannelBadgeCatalog("room-0", "token", "client")
+    await loadChannelBadgeCatalog("room-overflow", "token", "client")
+
+    expect(
+      window.localStorage.getItem("peepochat::badges::channel::room-0")
+    ).not.toBeNull()
+    expect(
+      window.localStorage.getItem("peepochat::badges::channel::room-1")
+    ).toBeNull()
+    expect(
+      window.localStorage.getItem("peepochat::badges::channel::room-overflow")
+    ).not.toBeNull()
+  })
+
+  test("succeeds without throwing when localStorage writes fail", async () => {
+    mockFetch(helixPayload("subscriber", "1"))
+    const realStorage = window.localStorage
+    const originalDescriptor = Object.getOwnPropertyDescriptor(
+      window,
+      "localStorage"
+    )
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      get: () => ({
+        get length() {
+          return realStorage.length
+        },
+        clear: () => realStorage.clear(),
+        getItem: (key: string) => realStorage.getItem(key),
+        key: (index: number) => realStorage.key(index),
+        removeItem: (key: string) => realStorage.removeItem(key),
+        setItem: () => {
+          throw new DOMException("Quota exceeded", "QuotaExceededError")
+        },
+      }),
+    })
+
+    try {
+      const catalog = await loadChannelBadgeCatalog("999", "token", "client")
+      expect([...catalog.keys()]).toEqual(["subscriber:1"])
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(window, "localStorage", originalDescriptor)
+      } else {
+        delete (window as { localStorage?: Storage }).localStorage
+      }
+    }
   })
 })

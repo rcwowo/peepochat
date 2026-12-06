@@ -36,6 +36,7 @@ import {
   isValidNickname,
   isValidTwitchLogin,
 } from "@/lib/chat/nicknames"
+import { safeStorage } from "@/lib/peepochat/safe-storage"
 
 export const PEEPOCHAT_STORAGE_KEY = "peepochat::config"
 /** Copy of the previous known-good config, used to recover corrupt writes. */
@@ -660,8 +661,8 @@ export function getActiveChannelLogin(config: AppConfig): string {
 }
 
 export function hasStoredConfig(): boolean {
-  if (typeof window === "undefined") return false
-  return window.localStorage.getItem(PEEPOCHAT_STORAGE_KEY) !== null
+  const result = safeStorage.get(PEEPOCHAT_STORAGE_KEY)
+  return result.ok && result.value !== null
 }
 
 export function hasAccount(config: AppConfig): boolean {
@@ -683,24 +684,30 @@ export function needsOnboardingForConfig(config: AppConfig): boolean {
   return !hasAccount(config) || config.twitch.channels.length === 0
 }
 
-export function loadConfig(): AppConfig {
-  if (typeof window === "undefined") {
-    return createDefaultConfig()
+export function parseStoredConfig(raw: string | null): AppConfig | null {
+  if (!raw) {
+    return null
   }
+  try {
+    return parseConfig(JSON.parse(raw))
+  } catch {
+    return null
+  }
+}
 
-  const raw = window.localStorage.getItem(PEEPOCHAT_STORAGE_KEY)
-  if (raw === null) {
+export function loadConfig(): AppConfig {
+  const primary = safeStorage.get(PEEPOCHAT_STORAGE_KEY)
+  if (!primary.ok || primary.value === null) {
     return createDefaultConfig()
   }
 
   try {
-    return parseConfig(JSON.parse(raw))
+    return parseConfig(JSON.parse(primary.value))
   } catch {
-    // Fall back to the last known-good copy before wiping the session.
-    const backupRaw = window.localStorage.getItem(PEEPOCHAT_BACKUP_STORAGE_KEY)
-    if (backupRaw) {
+    const backup = safeStorage.get(PEEPOCHAT_BACKUP_STORAGE_KEY)
+    if (backup.ok && backup.value) {
       try {
-        return parseConfig(JSON.parse(backupRaw))
+        return parseConfig(JSON.parse(backup.value))
       } catch {
         // Unrecoverable.
       }
@@ -710,21 +717,24 @@ export function loadConfig(): AppConfig {
   }
 }
 
-export function saveConfig(config: AppConfig) {
-  if (typeof window === "undefined") {
-    return
-  }
-
-  const previousRaw = window.localStorage.getItem(PEEPOCHAT_STORAGE_KEY)
-  if (previousRaw !== null) {
-    window.localStorage.setItem(PEEPOCHAT_BACKUP_STORAGE_KEY, previousRaw)
-  }
+export function saveConfig(config: AppConfig): boolean {
+  const previous = safeStorage.get(PEEPOCHAT_STORAGE_KEY)
+  const previousRaw = previous.ok ? previous.value : null
 
   const normalized = normalizeConfig({
     ...config,
     updatedAt: new Date().toISOString(),
   })
-  window.localStorage.setItem(PEEPOCHAT_STORAGE_KEY, JSON.stringify(normalized))
+
+  if (!safeStorage.set(PEEPOCHAT_STORAGE_KEY, JSON.stringify(normalized))) {
+    return false
+  }
+
+  if (previousRaw !== null) {
+    safeStorage.set(PEEPOCHAT_BACKUP_STORAGE_KEY, previousRaw)
+  }
+
+  return true
 }
 
 export async function exportConfigBackup(config: AppConfig): Promise<string> {

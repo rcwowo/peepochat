@@ -164,15 +164,143 @@ describe("loadConfig", () => {
 
   test("keeps the previous saved copy as a backup on every save", () => {
     const first = customConfig()
-    saveConfig(first)
+    expect(saveConfig(first)).toBe(true)
     expect(window.localStorage.getItem(PEEPOCHAT_BACKUP_STORAGE_KEY)).toBeNull()
 
     const firstRaw = window.localStorage.getItem(PEEPOCHAT_STORAGE_KEY)
-    saveConfig({ ...first, chat: { ...first.chat, fontSizePx: 20 } })
+    expect(
+      saveConfig({ ...first, chat: { ...first.chat, fontSizePx: 20 } })
+    ).toBe(true)
 
     expect(window.localStorage.getItem(PEEPOCHAT_BACKUP_STORAGE_KEY)).toBe(
       firstRaw
     )
+  })
+
+  test("writes main config before backup so a backup quota error still persists main", () => {
+    const first = customConfig()
+    saveConfig(first)
+
+    const realStorage = window.localStorage
+    const originalDescriptor = Object.getOwnPropertyDescriptor(
+      window,
+      "localStorage"
+    )
+    const writeOrder: string[] = []
+    const wrappedStorage: Storage = {
+      get length() {
+        return realStorage.length
+      },
+      clear: () => realStorage.clear(),
+      getItem: (key) => realStorage.getItem(key),
+      key: (index) => realStorage.key(index),
+      removeItem: (key) => realStorage.removeItem(key),
+      setItem: (key, value) => {
+        writeOrder.push(key)
+        if (key === PEEPOCHAT_BACKUP_STORAGE_KEY) {
+          throw new DOMException("Quota exceeded", "QuotaExceededError")
+        }
+        realStorage.setItem(key, value)
+      },
+    }
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      get: () => wrappedStorage,
+    })
+
+    try {
+      const saved = saveConfig({
+        ...first,
+        chat: { ...first.chat, fontSizePx: 21 },
+      })
+      expect(saved).toBe(true)
+      expect(writeOrder).toEqual([
+        PEEPOCHAT_STORAGE_KEY,
+        PEEPOCHAT_BACKUP_STORAGE_KEY,
+      ])
+      expect(loadConfig().chat.fontSizePx).toBe(21)
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(window, "localStorage", originalDescriptor)
+      } else {
+        delete (window as { localStorage?: Storage }).localStorage
+      }
+    }
+  })
+
+  test("returns false and leaves backup untouched when main config write fails", () => {
+    const first = customConfig()
+    saveConfig(first)
+    const second = { ...first, chat: { ...first.chat, fontSizePx: 18 } }
+    saveConfig(second)
+    const backupBefore = window.localStorage.getItem(
+      PEEPOCHAT_BACKUP_STORAGE_KEY
+    )
+
+    const realStorage = window.localStorage
+    const originalDescriptor = Object.getOwnPropertyDescriptor(
+      window,
+      "localStorage"
+    )
+    const wrappedStorage: Storage = {
+      get length() {
+        return realStorage.length
+      },
+      clear: () => realStorage.clear(),
+      getItem: (key) => realStorage.getItem(key),
+      key: (index) => realStorage.key(index),
+      removeItem: (key) => realStorage.removeItem(key),
+      setItem: (key, value) => {
+        if (key === PEEPOCHAT_STORAGE_KEY) {
+          throw new DOMException("Quota exceeded", "QuotaExceededError")
+        }
+        realStorage.setItem(key, value)
+      },
+    }
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      get: () => wrappedStorage,
+    })
+
+    try {
+      expect(
+        saveConfig({ ...second, chat: { ...second.chat, fontSizePx: 24 } })
+      ).toBe(false)
+      expect(window.localStorage.getItem(PEEPOCHAT_BACKUP_STORAGE_KEY)).toBe(
+        backupBefore
+      )
+      expect(loadConfig().chat.fontSizePx).toBe(18)
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(window, "localStorage", originalDescriptor)
+      } else {
+        delete (window as { localStorage?: Storage }).localStorage
+      }
+    }
+  })
+
+  test("does not crash in loadConfig or hasStoredConfig when storage access throws", () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(
+      window,
+      "localStorage"
+    )
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      get: () => {
+        throw new DOMException("Blocked", "SecurityError")
+      },
+    })
+
+    try {
+      expect(hasStoredConfig()).toBe(false)
+      expect(loadConfig()).toEqual(createDefaultConfig())
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(window, "localStorage", originalDescriptor)
+      } else {
+        delete (window as { localStorage?: Storage }).localStorage
+      }
+    }
   })
 
   test.each([["{not json"], ["null"], [""], ["5"], ["[]"], ['"text"']])(
