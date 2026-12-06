@@ -419,8 +419,13 @@ export function useChatConnection({
           markConnectionSyncedIfReady()
           break
         case "disconnected":
-          if (readJoinedChannelsRef.current.size > 0) {
-            markReadDisconnected([...readJoinedChannelsRef.current])
+          if (event.reason !== null) {
+            markReadDisconnected([
+              ...new Set([
+                ...readJoinedChannelsRef.current,
+                ...syncedChannelsRef.current,
+              ]),
+            ])
           }
           readJoinedChannelsRef.current.clear()
           setConnectionState((prev) => ({
