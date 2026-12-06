@@ -78,14 +78,17 @@ export function useChatScroll<T extends TwitchTimelineItem>({
   timeline,
   channelLogin,
   layout,
+  isActive = true,
 }: {
   timeline: T[]
   channelLogin: string
   layout: ChatScrollLayout
+  isActive?: boolean
 }) {
   const resizeActive = useResizeActivity()
   const chatContainerRef = React.useRef<HTMLDivElement>(null)
   const resizeDirtyRef = React.useRef(false)
+  const wasActiveRef = React.useRef(isActive)
   const isProgrammaticScrollRef = React.useRef(false)
   const ignoreScrollRef = React.useRef(false)
   const isPinnedRef = React.useRef(true)
@@ -732,7 +735,53 @@ export function useChatScroll<T extends TwitchTimelineItem>({
     return () => window.cancelAnimationFrame(animationFrame)
   }, [resizeActive, stickToBottomIfPinned, syncListPadding])
 
+  React.useLayoutEffect(() => {
+    const wasActive = wasActiveRef.current
+    wasActiveRef.current = isActive
+    if (!isActive || wasActive) {
+      return
+    }
+
+    if (resizeDirtyRef.current) {
+      resizeDirtyRef.current = false
+      const viewport = readChatViewport(chatContainerRef.current)
+      setViewportWidth((current) =>
+        current === viewport.width ? current : viewport.width
+      )
+      setViewportHeight((current) =>
+        current === viewport.height ? current : viewport.height
+      )
+      setFontFamily((current) =>
+        current === viewport.fontFamily ? current : viewport.fontFamily
+      )
+    }
+
+    if (!isScrollPausedRef.current && displayedTimelineRef.current.length > 0) {
+      syncListPadding()
+      stickToBottomIfPinned()
+    }
+
+    const animationFrame = window.requestAnimationFrame(() => {
+      remeasureMountedItems(virtualizer)
+      if (
+        !isScrollPausedRef.current &&
+        displayedTimelineRef.current.length > 0
+      ) {
+        syncListPadding()
+        stickToBottomIfPinned()
+      }
+    })
+
+    return () => {
+      window.cancelAnimationFrame(animationFrame)
+    }
+  }, [isActive, stickToBottomIfPinned, syncListPadding, virtualizer])
+
   React.useEffect(() => {
+    if (!isActive) {
+      return
+    }
+
     let animationFrame: number | null = null
     const handleVisibilityChange = () => {
       if (document.visibilityState !== "visible") {
@@ -758,7 +807,7 @@ export function useChatScroll<T extends TwitchTimelineItem>({
         window.cancelAnimationFrame(animationFrame)
       }
     }
-  }, [stickToBottomIfPinned, syncListPadding, virtualizer])
+  }, [isActive, stickToBottomIfPinned, syncListPadding, virtualizer])
 
   const onChatContainerResize = React.useEffectEvent(
     (chatContainer: HTMLDivElement) => {
@@ -769,7 +818,7 @@ export function useChatScroll<T extends TwitchTimelineItem>({
         userPauseIntentRef.current = false
       }
 
-      if (resizeActive) {
+      if (!isActive || resizeActive) {
         resizeDirtyRef.current = true
         return
       }

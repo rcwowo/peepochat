@@ -325,6 +325,7 @@ function SearchResultsList({
   const timestampFormat = config.chat.messageTimestampFormat
   const messageQuickActions = config.chat.messageQuickActions
   const deletedMessagesBehavior = config.chat.deletedMessagesBehavior
+  const gifMessageAppearance = config.chat.gifMessageAppearance
   const showTwitchBadges = config.chat.badges.twitchEnabled
   const showMemberBadges = config.chat.badges.owoMemberEnabled
 
@@ -393,6 +394,7 @@ function SearchResultsList({
                   timestampFormat={timestampFormat}
                   messageQuickActions={messageQuickActions}
                   deletedMessagesBehavior={deletedMessagesBehavior}
+                  gifMessageAppearance={gifMessageAppearance}
                   account={account}
                   channelRoomId={getRoomId(channelLogin)}
                   selfChatState={getSelfChatState(channelLogin)}

@@ -90,7 +90,7 @@ function SingleChannelPane({
 }) {
   const resizeActive = useResizeActivity()
   const meta = bindings.channelMeta.get(login)
-  const room = useChannelRoom(login, active && !resizeActive, !resizeActive)
+  const room = useChannelRoom(login, active && !resizeActive)
   const badgeCatalog = useBadgeCatalog(room?.roomId ?? null)
 
   return (
@@ -142,7 +142,7 @@ function SplitChatPane({
   const isActive = useChatViewActive()
   const resizeActive = useResizeActivity()
   const meta = bindings.channelMeta.get(login)
-  const room = useChannelRoom(login, isActive && !resizeActive, !resizeActive)
+  const room = useChannelRoom(login, isActive && !resizeActive)
   const badgeCatalog = useBadgeCatalog(room?.roomId ?? null)
 
   return (

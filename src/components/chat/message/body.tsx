@@ -7,7 +7,7 @@ import { ChatMention } from "@/components/chat/message/mention"
 import { getMessageBodyTokens } from "@/lib/chat/presentation/message-body-tokens"
 import type { PingMatchRange } from "@/lib/highlights/highlight-rules"
 import { PingMatchMark } from "@/lib/highlights/ping-match-mark"
-import { usePeepochatSettings } from "@/lib/peepochat/peepochat-context"
+import type { GifMessageAppearance } from "@/lib/peepochat/peepochat-config"
 import type { TwitchChatGif, TwitchEmote } from "@/lib/twitch/chat/chat"
 
 const EMPTY_HIGHLIGHT_RANGES: PingMatchRange[] = []
@@ -113,6 +113,7 @@ function ChatMessageBodyInner({
   text,
   emotes,
   gifs = EMPTY_GIFS,
+  gifMessageAppearance = "display",
   pingMatchRange = null,
   highlightRanges,
   channelLogin,
@@ -120,12 +121,12 @@ function ChatMessageBodyInner({
   text: string
   emotes: TwitchEmote[]
   gifs?: TwitchChatGif[]
+  gifMessageAppearance?: GifMessageAppearance
   pingMatchRange?: PingMatchRange | null
   highlightRanges?: PingMatchRange[] | null
   channelLogin?: string
 }) {
-  const { config } = usePeepochatSettings()
-  const gifAppearance = config.chat.gifMessageAppearance
+  const gifAppearance = gifMessageAppearance
   const ranges =
     highlightRanges != null
       ? highlightRanges

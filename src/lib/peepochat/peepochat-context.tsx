@@ -222,7 +222,13 @@ export type PeepochatChatStoreContextValue = Pick<
   | "loadBadgesForRoom"
   | "ensureSharedChatSourceProfiles"
   | "markChatMessageDeleted"
->
+> & {
+  subscribeToNickname: (
+    login: string | null | undefined,
+    listener: () => void
+  ) => () => void
+  getNickname: (login: string | null | undefined) => string | null
+}
 
 export type PeepochatContextValue = PeepochatConfigContextValue &
   PeepochatLayoutContextValue &

@@ -37,6 +37,7 @@ import type { MessageQuickActionId } from "@/lib/chat/message-quick-actions"
 import type { PingMatchRange } from "@/lib/highlights/highlight-rules"
 import type {
   DeletedMessagesBehavior,
+  GifMessageAppearance,
   MessageQuickActionsConfig,
   MessageTimestampFormat,
   TwitchAccount,
@@ -66,6 +67,7 @@ function ChatMessageRowInner({
   isAlternateRow = false,
   messageQuickActions,
   deletedMessagesBehavior,
+  gifMessageAppearance = "display",
   account,
   channelRoomId,
   selfChatState,
@@ -88,6 +90,7 @@ function ChatMessageRowInner({
   isAlternateRow?: boolean
   messageQuickActions: MessageQuickActionsConfig
   deletedMessagesBehavior: DeletedMessagesBehavior
+  gifMessageAppearance?: GifMessageAppearance
   account: TwitchAccount | null
   channelRoomId: string | null
   selfChatState: TwitchSelfChatState | null
@@ -442,6 +445,7 @@ function ChatMessageRowInner({
                 text={displayContent.text}
                 emotes={displayContent.emotes}
                 gifs={displayContent.gifs}
+                gifMessageAppearance={gifMessageAppearance}
                 pingMatchRange={displayPingMatchRange}
                 highlightRanges={displaySearchHighlightRanges}
                 channelLogin={message.channel}
@@ -461,6 +465,7 @@ function ChatMessageRowInner({
               text={displayContent.text}
               emotes={displayContent.emotes}
               gifs={displayContent.gifs}
+              gifMessageAppearance={gifMessageAppearance}
               pingMatchRange={displayPingMatchRange}
               highlightRanges={displaySearchHighlightRanges}
               channelLogin={message.channel}

@@ -390,6 +390,7 @@ function ChatPaneInner({
     timeline: visibleTimeline,
     channelLogin,
     layout: scrollLayout,
+    isActive,
   })
 
   const [jumpHighlight, setJumpHighlight] = React.useState<{
@@ -765,6 +766,7 @@ function ChatPaneInner({
                               timestampFormat={timestampFormat}
                               messageQuickActions={messageQuickActions}
                               deletedMessagesBehavior={deletedMessagesBehavior}
+                              gifMessageAppearance={gifMessageAppearance}
                               account={account}
                               channelRoomId={channelRoomId}
                               selfChatState={selfChatState}

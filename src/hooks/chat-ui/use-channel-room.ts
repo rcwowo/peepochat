@@ -4,56 +4,37 @@ import type { TwitchChatRoomState } from "@/lib/twitch/chat/types"
 import { usePeepochatChatStore } from "@/lib/peepochat/peepochat-context"
 import { normalizeChannelLogin } from "@/lib/twitch/channel/channel"
 
-const WARM_UPDATE_MS = 500
-
 export function useChannelRoom(
   login: string,
-  active = true,
-  keepWarm = false
+  active = true
 ): TwitchChatRoomState | null {
   const { subscribeToRoom, getRoom } = usePeepochatChatStore()
   const normalized = normalizeChannelLogin(login)
-  const listening = active || keepWarm
-  const activeRef = React.useRef(active)
-
-  React.useLayoutEffect(() => {
-    activeRef.current = active
-  }, [active])
+  const snapshotRef = React.useRef<{
+    login: string
+    room: TwitchChatRoomState | null
+  }>({ login: "", room: null })
 
   const subscribe = React.useCallback(
     (onStoreChange: () => void) => {
-      if (!listening) {
+      if (!active) {
         return () => undefined
       }
 
-      let updateTimer: number | null = null
-      const handleStoreChange = () => {
-        if (activeRef.current) {
-          onStoreChange()
-          return
-        }
-        if (updateTimer === null) {
-          updateTimer = window.setTimeout(() => {
-            updateTimer = null
-            onStoreChange()
-          }, WARM_UPDATE_MS)
-        }
-      }
-
-      const unsubscribe = subscribeToRoom(normalized, handleStoreChange)
-      return () => {
-        if (updateTimer !== null) {
-          window.clearTimeout(updateTimer)
-        }
-        unsubscribe()
-      }
+      return subscribeToRoom(normalized, onStoreChange)
     },
-    [listening, normalized, subscribeToRoom]
+    [active, normalized, subscribeToRoom]
   )
-  const getSnapshot = React.useCallback(
-    () => getRoom(normalized),
-    [getRoom, normalized]
-  )
+
+  const getSnapshot = React.useCallback(() => {
+    if (active || snapshotRef.current.login !== normalized) {
+      const room = getRoom(normalized)
+      snapshotRef.current = { login: normalized, room }
+      return room
+    }
+
+    return snapshotRef.current.room
+  }, [active, getRoom, normalized])
 
   return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }

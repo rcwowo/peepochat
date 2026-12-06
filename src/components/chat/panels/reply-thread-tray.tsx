@@ -7,6 +7,7 @@ import {
 } from "@/components/chat/message/badge"
 import { ChatMessageBody } from "@/components/chat/message/body"
 import { ChatUsername } from "@/components/chat/message/username"
+import { usePeepochatSettings } from "@/lib/peepochat/peepochat-context"
 import { Button } from "@/components/ui/button"
 import { useResolvedUsernameColor } from "@/hooks/chat-ui/use-resolved-username-color"
 import { useSharedChatMessageChrome } from "@/hooks/chat-ui/use-shared-chat-source-badge"
@@ -59,6 +60,7 @@ function ThreadMessageLine({
   isSelectable?: boolean
   onSelect?: () => void
 }) {
+  const { config } = usePeepochatSettings()
   const usernameColor = useResolvedUsernameColor({
     channelLogin,
     userName,
@@ -90,6 +92,7 @@ function ThreadMessageLine({
             text={text}
             emotes={emotes ?? []}
             gifs={gifs}
+            gifMessageAppearance={config.chat.gifMessageAppearance}
             channelLogin={channelLogin}
           />
         ) : (
