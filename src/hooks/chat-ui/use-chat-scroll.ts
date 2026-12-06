@@ -96,6 +96,11 @@ export function useChatScroll<T extends TwitchTimelineItem>({
   const isScrollPausedRef = React.useRef(false)
   const programmaticScrollClearRef = React.useRef<number | null>(null)
   const ignoreScrollClearRef = React.useRef<number | null>(null)
+  const pinnedScrollRafRef = React.useRef<number | null>(null)
+  const pendingPinnedScrollBehaviorRef = React.useRef<ScrollBehavior | null>(
+    null
+  )
+  const pinnedScrollNeedsSettleRef = React.useRef(false)
   const pinnedScrollSettleRafRef = React.useRef<number | null>(null)
   const timelineRef = React.useRef(timeline)
   const pendingScrollBehaviorRef = React.useRef<ScrollBehavior | null>(null)
@@ -161,6 +166,7 @@ export function useChatScroll<T extends TwitchTimelineItem>({
     pausedForChannel === channelLogin
       ? pausedTimeline
       : timeline
+  const hasDisplayedTimeline = displayedTimeline.length > 0
   const displayedTimelineRef = React.useRef(displayedTimeline)
   displayedTimelineRef.current = displayedTimeline
 
@@ -176,6 +182,15 @@ export function useChatScroll<T extends TwitchTimelineItem>({
       window.cancelAnimationFrame(ignoreScrollClearRef.current)
       ignoreScrollClearRef.current = null
     }
+  }, [])
+
+  const clearPinnedScroll = React.useCallback(() => {
+    if (pinnedScrollRafRef.current !== null) {
+      window.cancelAnimationFrame(pinnedScrollRafRef.current)
+      pinnedScrollRafRef.current = null
+    }
+    pendingPinnedScrollBehaviorRef.current = null
+    pinnedScrollNeedsSettleRef.current = false
   }, [])
 
   const clearPinnedScrollSettle = React.useCallback(() => {
@@ -220,6 +235,7 @@ export function useChatScroll<T extends TwitchTimelineItem>({
   )
 
   const pauseForUserScroll = React.useCallback(() => {
+    clearPinnedScroll()
     clearPinnedScrollSettle()
 
     if (isResumeScrollRef.current) {
@@ -238,7 +254,7 @@ export function useChatScroll<T extends TwitchTimelineItem>({
     isScrollPausedRef.current = true
     setIsScrollPaused(true)
     setPausedTimeline((current) => current ?? timelineRef.current)
-  }, [clearPinnedScrollSettle, clearProgrammaticScroll])
+  }, [clearPinnedScroll, clearPinnedScrollSettle, clearProgrammaticScroll])
 
   const scrollToFn = React.useCallback(
     (
@@ -280,7 +296,7 @@ export function useChatScroll<T extends TwitchTimelineItem>({
     overscan: 8,
     paddingStart: listPaddingStart,
     paddingEnd: LIST_EDGE_PADDING_PX,
-    enabled: displayedTimeline.length > 0,
+    enabled: hasDisplayedTimeline,
     useFlushSync: false,
   })
 
@@ -309,6 +325,49 @@ export function useChatScroll<T extends TwitchTimelineItem>({
       })
     })
   }, [clearPinnedScrollSettle, scrollToEnd])
+
+  const schedulePinnedScroll = React.useCallback(
+    (behavior: ScrollBehavior = "auto", settle = behavior === "auto") => {
+      clearPinnedScrollSettle()
+
+      if (
+        pendingPinnedScrollBehaviorRef.current === null ||
+        behavior === "auto"
+      ) {
+        pendingPinnedScrollBehaviorRef.current = behavior
+      }
+      if (settle) {
+        pinnedScrollNeedsSettleRef.current = true
+      }
+
+      if (pinnedScrollRafRef.current !== null) {
+        return
+      }
+
+      pinnedScrollRafRef.current = window.requestAnimationFrame(() => {
+        pinnedScrollRafRef.current = null
+        const resolvedBehavior =
+          pendingPinnedScrollBehaviorRef.current ?? "auto"
+        const shouldSettle = pinnedScrollNeedsSettleRef.current
+        pendingPinnedScrollBehaviorRef.current = null
+        pinnedScrollNeedsSettleRef.current = false
+
+        if (
+          !isPinnedRef.current ||
+          isScrollPausedRef.current ||
+          displayedTimelineRef.current.length === 0
+        ) {
+          return
+        }
+
+        scrollToEnd(resolvedBehavior)
+        if (shouldSettle && resolvedBehavior === "auto") {
+          schedulePinnedScrollSettle()
+        }
+      })
+    },
+    [clearPinnedScrollSettle, schedulePinnedScrollSettle, scrollToEnd]
+  )
 
   const syncListPadding = React.useCallback(() => {
     const chatContainer = chatContainerRef.current
@@ -355,16 +414,15 @@ export function useChatScroll<T extends TwitchTimelineItem>({
       return
     }
 
-    scrollToEnd("auto")
-    schedulePinnedScrollSettle()
-
     if (isScrollPausedRef.current) {
       userPauseIntentRef.current = false
       isScrollPausedRef.current = false
       setIsScrollPaused(false)
       setPausedTimeline(null)
     }
-  }, [schedulePinnedScrollSettle, scrollToEnd])
+
+    schedulePinnedScroll("auto", true)
+  }, [schedulePinnedScroll])
 
   const stickToBottomIfPinnedRef = React.useRef(stickToBottomIfPinned)
   React.useLayoutEffect(() => {
@@ -379,9 +437,15 @@ export function useChatScroll<T extends TwitchTimelineItem>({
     return () => {
       clearProgrammaticScroll()
       clearIgnoreScroll()
+      clearPinnedScroll()
       clearPinnedScrollSettle()
     }
-  }, [clearIgnoreScroll, clearPinnedScrollSettle, clearProgrammaticScroll])
+  }, [
+    clearIgnoreScroll,
+    clearPinnedScroll,
+    clearPinnedScrollSettle,
+    clearProgrammaticScroll,
+  ])
 
   const resumeScroll = React.useCallback(
     (behavior: ScrollBehavior = "smooth") => {
@@ -414,6 +478,7 @@ export function useChatScroll<T extends TwitchTimelineItem>({
         return false
       }
 
+      clearPinnedScroll()
       clearPinnedScrollSettle()
       if (isResumeScrollRef.current) {
         isResumeScrollRef.current = false
@@ -431,7 +496,7 @@ export function useChatScroll<T extends TwitchTimelineItem>({
       setJumpRequestCount((count) => count + 1)
       return true
     },
-    [clearPinnedScrollSettle, clearProgrammaticScroll]
+    [clearPinnedScroll, clearPinnedScrollSettle, clearProgrammaticScroll]
   )
 
   React.useLayoutEffect(() => {
@@ -616,8 +681,8 @@ export function useChatScroll<T extends TwitchTimelineItem>({
     }
   }, [
     clearProgrammaticScroll,
-    displayedTimeline.length,
     finishResumeScroll,
+    hasDisplayedTimeline,
     pauseForUserScroll,
     resumeScroll,
   ])
@@ -632,11 +697,7 @@ export function useChatScroll<T extends TwitchTimelineItem>({
   }, [timeline])
 
   React.useLayoutEffect(() => {
-    if (
-      isScrollPaused ||
-      !isPinnedRef.current ||
-      displayedTimeline.length === 0
-    ) {
+    if (isScrollPaused || !isPinnedRef.current || !hasDisplayedTimeline) {
       return
     }
 
@@ -644,15 +705,11 @@ export function useChatScroll<T extends TwitchTimelineItem>({
 
     const behavior = pendingScrollBehaviorRef.current ?? "auto"
     pendingScrollBehaviorRef.current = null
-    scrollToEnd(behavior)
-    if (behavior === "auto") {
-      schedulePinnedScrollSettle()
-    }
+    schedulePinnedScroll(behavior, behavior === "auto")
   }, [
-    displayedTimeline.length,
+    hasDisplayedTimeline,
     isScrollPaused,
-    schedulePinnedScrollSettle,
-    scrollToEnd,
+    schedulePinnedScroll,
     syncListPadding,
     timelineScrollKey,
   ])
@@ -660,14 +717,14 @@ export function useChatScroll<T extends TwitchTimelineItem>({
   const totalSize = virtualizer.getTotalSize()
 
   React.useLayoutEffect(() => {
-    if (isScrollPaused || displayedTimeline.length === 0) {
+    if (isScrollPaused || !hasDisplayedTimeline) {
       return
     }
 
     syncListPadding()
     stickToBottomIfPinned()
   }, [
-    displayedTimeline.length,
+    hasDisplayedTimeline,
     isScrollPaused,
     listPaddingStart,
     stickToBottomIfPinned,
@@ -677,6 +734,7 @@ export function useChatScroll<T extends TwitchTimelineItem>({
 
   React.useLayoutEffect(() => {
     const viewport = readChatViewport(chatContainerRef.current)
+    lastClientHeightRef.current = viewport.height
     setViewportWidth((current) =>
       current === viewport.width ? current : viewport.width
     )
@@ -686,7 +744,7 @@ export function useChatScroll<T extends TwitchTimelineItem>({
     setFontFamily((current) =>
       current === viewport.fontFamily ? current : viewport.fontFamily
     )
-  }, [displayedTimeline.length])
+  }, [hasDisplayedTimeline])
 
   React.useLayoutEffect(() => {
     const animationFrame = window.requestAnimationFrame(() => {
@@ -841,14 +899,24 @@ export function useChatScroll<T extends TwitchTimelineItem>({
   React.useLayoutEffect(() => {
     const chatContainer = chatContainerRef.current
     if (
-      displayedTimeline.length === 0 ||
+      !hasDisplayedTimeline ||
       !chatContainer ||
       typeof ResizeObserver === "undefined"
     ) {
       return
     }
 
+    let lastWidth = chatContainer.clientWidth
+    let lastHeight = chatContainer.clientHeight
+
     const observer = new ResizeObserver(() => {
+      const nextWidth = chatContainer.clientWidth
+      const nextHeight = chatContainer.clientHeight
+      if (nextWidth === lastWidth && nextHeight === lastHeight) {
+        return
+      }
+      lastWidth = nextWidth
+      lastHeight = nextHeight
       onChatContainerResize(chatContainer)
     })
 
@@ -857,7 +925,7 @@ export function useChatScroll<T extends TwitchTimelineItem>({
     return () => {
       observer.disconnect()
     }
-  }, [displayedTimeline.length])
+  }, [hasDisplayedTimeline])
 
   return {
     chatContainerRef,
