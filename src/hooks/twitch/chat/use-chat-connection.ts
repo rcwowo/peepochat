@@ -47,8 +47,6 @@ type ClientSlot = {
   client: TwitchChatClient | null
 }
 
-const READ_SYNC_TIMEOUT_MS = 15_000
-
 function getReadClientSlot(): ClientSlot {
   return retainDevRuntime("twitch-read-client", () => ({
     client: null as TwitchChatClient | null,
@@ -136,7 +134,7 @@ export function useChatConnection({
 }: UseChatConnectionOptions) {
   const {
     commitRooms,
-    updateRoom,
+    updateExistingRoom,
     ensureRooms,
     removeRooms,
     clearAllRooms,
@@ -156,6 +154,10 @@ export function useChatConnection({
   const sendConnectKeyRef = useRetainedRef("send-connect-key", () => "")
   const readJoinedChannelsRef = useRetainedRef(
     "read-joined-channels",
+    () => new Set<string>()
+  )
+  const readFailedChannelsRef = useRetainedRef(
+    "read-failed-channels",
     () => new Set<string>()
   )
   const connectionRecoveryRef = React.useRef<PendingConnectionRecovery | null>(
@@ -240,9 +242,18 @@ export function useChatConnection({
     return (
       expected.length > 0 &&
       Boolean(readClientRef.current?.isConnected) &&
-      expected.every((login) => readJoinedChannelsRef.current.has(login))
+      expected.every(
+        (login) =>
+          readJoinedChannelsRef.current.has(login) ||
+          readFailedChannelsRef.current.has(login)
+      )
     )
-  }, [readClientRef, readJoinedChannelsRef, syncedChannelsRef])
+  }, [
+    readClientRef,
+    readFailedChannelsRef,
+    readJoinedChannelsRef,
+    syncedChannelsRef,
+  ])
 
   const isConnectionFullySynced = React.useCallback(() => {
     const sendConnectionExpected = sendConnectKeyRef.current.length > 0
@@ -339,7 +350,9 @@ export function useChatConnection({
     }
     if (
       pending.expectedChannels.some(
-        (login) => !readJoinedChannelsRef.current.has(login)
+        (login) =>
+          !readJoinedChannelsRef.current.has(login) &&
+          !readFailedChannelsRef.current.has(login)
       )
     ) {
       return
@@ -347,26 +360,12 @@ export function useChatConnection({
 
     pendingConnectRef.current = null
     pending.resolve()
-  }, [pendingConnectRef, readClientRef, readJoinedChannelsRef])
-
-  const notifyUnjoinedChannels = React.useCallback(
-    (logins: string[]) => {
-      if (!readClientRef.current?.isConnected) {
-        return
-      }
-
-      for (const login of logins) {
-        if (readJoinedChannelsRef.current.has(login)) {
-          continue
-        }
-
-        readHandlersRef.current.onSystem(
-          createChannelConnectFailureSystemMessage(login)
-        )
-      }
-    },
-    [readClientRef, readHandlersRef, readJoinedChannelsRef]
-  )
+  }, [
+    pendingConnectRef,
+    readClientRef,
+    readFailedChannelsRef,
+    readJoinedChannelsRef,
+  ])
 
   const resolveConnectionRecovery = React.useCallback(() => {
     const recovery = connectionRecoveryRef.current
@@ -428,6 +427,7 @@ export function useChatConnection({
             ])
           }
           readJoinedChannelsRef.current.clear()
+          readFailedChannelsRef.current.clear()
           setConnectionState((prev) => ({
             ...prev,
             connected: false,
@@ -451,34 +451,65 @@ export function useChatConnection({
           )
           pendingConnectRef.current = null
           break
-        case "channel-joined":
-          readJoinedChannelsRef.current.add(event.channel)
-          updateRoom(event.channel, (room) => ({
+        case "channel-joined": {
+          const login = normalizeChannelLogin(event.channel)
+          if (!syncedChannelsRef.current.includes(login)) {
+            break
+          }
+          readFailedChannelsRef.current.delete(login)
+          readJoinedChannelsRef.current.add(login)
+          updateExistingRoom(login, (room) => ({
             ...room,
             joined: true,
             joining: false,
           }))
-          handlers.loadRecentMessages(event.channel)
+          handlers.loadRecentMessages(login)
           completePendingReadSyncIfReady()
           markConnectionSyncedIfReady()
           break
-        case "channel-parted":
-          readJoinedChannelsRef.current.delete(event.channel)
-          updateRoom(event.channel, (room) => ({
+        }
+        case "channel-parted": {
+          const login = normalizeChannelLogin(event.channel)
+          readJoinedChannelsRef.current.delete(login)
+          updateExistingRoom(login, (room) => ({
             ...room,
             joined: false,
             joining: false,
           }))
           break
+        }
+        case "channel-join-failed": {
+          const login = normalizeChannelLogin(event.channel)
+          if (
+            !syncedChannelsRef.current.includes(login) ||
+            readJoinedChannelsRef.current.has(login)
+          ) {
+            break
+          }
+          readFailedChannelsRef.current.add(login)
+          updateExistingRoom(login, (room) => ({
+            ...room,
+            joined: false,
+            joining: false,
+          }))
+          handlers.onSystem(createChannelConnectFailureSystemMessage(login))
+          completePendingReadSyncIfReady()
+          markConnectionSyncedIfReady()
+          break
+        }
         case "room-state": {
           const login = normalizeChannelLogin(event.state.channel)
+          if (!syncedChannelsRef.current.includes(login)) {
+            break
+          }
           const previousRoom = roomsRef.current[login]
           const nextModes = mergeChatModes(
             previousRoom?.chatModes,
             event.state.modes
           )
+          readFailedChannelsRef.current.delete(login)
           readJoinedChannelsRef.current.add(login)
-          updateRoom(login, (room) => ({
+          updateExistingRoom(login, (room) => ({
             ...room,
             roomId: event.state.roomId ?? room.roomId,
             chatModes: mergeChatModes(room.chatModes, event.state.modes),
@@ -583,11 +614,12 @@ export function useChatConnection({
     pendingConnectRef,
     pendingChatModesNoticeRef,
     readClientRef,
+    readFailedChannelsRef,
     readHandlersRef,
     readJoinedChannelsRef,
     roomsRef,
     syncedChannelsRef,
-    updateRoom,
+    updateExistingRoom,
     updateSelfState,
   ])
 
@@ -714,6 +746,7 @@ export function useChatConnection({
       const roomIds: string[] = []
       for (const login of removedLogins) {
         readJoinedChannelsRef.current.delete(login)
+        readFailedChannelsRef.current.delete(login)
         pendingChatModesNoticeRef.current.delete(login)
         selfStatesRef.current.delete(login)
 
@@ -746,6 +779,7 @@ export function useChatConnection({
       clearHistoryForLogins,
       flushPendingForLogins,
       pendingChatModesNoticeRef,
+      readFailedChannelsRef,
       readJoinedChannelsRef,
       removeRooms,
       roomsRef,
@@ -839,6 +873,7 @@ export function useChatConnection({
       for (const login of normalized) {
         if (!previousSet.has(login)) {
           pendingChatModesNoticeRef.current.add(login)
+          readFailedChannelsRef.current.delete(login)
         }
       }
 
@@ -866,6 +901,7 @@ export function useChatConnection({
         pendingSendConnectRef.current?.resolve()
         pendingSendConnectRef.current = null
         readJoinedChannelsRef.current.clear()
+        readFailedChannelsRef.current.clear()
         wasFullySyncedRef.current = false
         resolveConnectionRecovery()
         releaseReadClient(readClientRef)
@@ -925,20 +961,6 @@ export function useChatConnection({
         }
         getReadClient().setChannels(normalized, {})
       })
-      const readSyncTimeout = setTimeout(() => {
-        const pending = pendingConnectRef.current
-        if (!pending || pending.key !== syncKey) {
-          return
-        }
-
-        pendingConnectRef.current = null
-        pending.resolve()
-        notifyUnjoinedChannels(pending.expectedChannels)
-      }, READ_SYNC_TIMEOUT_MS)
-      readSyncPromise.then(
-        () => clearTimeout(readSyncTimeout),
-        () => clearTimeout(readSyncTimeout)
-      )
       completePendingReadSyncIfReady()
 
       const sendSyncPromise = syncSendConnection(options)
@@ -975,9 +997,9 @@ export function useChatConnection({
       pendingSendConnectRef,
       pendingSyncPromiseRef,
       pendingChatModesNoticeRef,
-      notifyUnjoinedChannels,
       pruneRemovedChannelState,
       readClientRef,
+      readFailedChannelsRef,
       readHandlersRef,
       readJoinedChannelsRef,
       resetRateLimiter,

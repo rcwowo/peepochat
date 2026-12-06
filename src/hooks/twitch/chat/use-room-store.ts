@@ -39,9 +39,13 @@ export function applyEnsureRooms(
 export function applyRoomUpdate(
   current: Record<string, TwitchChatRoomState>,
   login: string,
-  updater: (room: TwitchChatRoomState) => TwitchChatRoomState
+  updater: (room: TwitchChatRoomState) => TwitchChatRoomState,
+  options?: { createIfMissing?: boolean }
 ): Record<string, TwitchChatRoomState> {
   const existing = current[login]
+  if (!existing && options?.createIfMissing === false) {
+    return current
+  }
   const room = existing ?? createEmptyRoom(login)
   const nextRoom = updater(room)
   if (nextRoom === room && existing) {
@@ -194,6 +198,20 @@ export function useRoomStore() {
     [commitRooms]
   )
 
+  const updateExistingRoom = React.useCallback(
+    (
+      login: string,
+      updater: (room: TwitchChatRoomState) => TwitchChatRoomState
+    ) => {
+      commitRooms((current) =>
+        applyRoomUpdate(current, normalizeChannelLogin(login), updater, {
+          createIfMissing: false,
+        })
+      )
+    },
+    [commitRooms]
+  )
+
   const ensureRooms = React.useCallback(
     (channelLogins: string[]) => {
       commitRooms((current) => applyEnsureRooms(current, channelLogins))
@@ -254,6 +272,7 @@ export function useRoomStore() {
     roomsRef,
     commitRooms,
     updateRoom,
+    updateExistingRoom,
     subscribeToRoom,
     subscribeToRoomIds,
     getRoomIdsKey,

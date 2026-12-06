@@ -987,3 +987,151 @@ describe("TwitchChatClient line handling", () => {
     expect(eventsOfType("message")[0].message.text).toBe("001 hi")
   })
 })
+
+describe("TwitchChatClient join pacing and join/part races", () => {
+  const originalWebSocket = globalThis.WebSocket
+
+  afterEach(() => {
+    globalThis.WebSocket = originalWebSocket
+  })
+
+  function wait(ms: number) {
+    return new Promise((resolve) => setTimeout(resolve, ms))
+  }
+
+  test("paces read JOINs and starts ack timeouts when JOIN is sent rather than queued", async () => {
+    FakeWebSocket.instances = []
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
+
+    const events: TwitchChatEvent[] = []
+    const client = new TwitchChatClient((event) => events.push(event), "read", {
+      joinBucketCapacity: 2,
+      joinBucketWindowMs: 50,
+      joinAckTimeoutMs: 35,
+      joinMaxRetries: 1,
+    })
+
+    try {
+      client.setChannels(["alpha", "beta", "gamma"])
+      const socket = FakeWebSocket.instances[0]
+      socket.receive(":tmi.twitch.tv 001 justinfan1 :Welcome, GLHF!")
+
+      expect(socket.sent.filter((line) => line.startsWith("JOIN "))).toEqual([
+        "JOIN #alpha",
+        "JOIN #beta",
+      ])
+
+      socket.receive(
+        ":justinfan1!justinfan1@justinfan1.tmi.twitch.tv JOIN #alpha",
+        ":justinfan1!justinfan1@justinfan1.tmi.twitch.tv JOIN #beta"
+      )
+
+      await wait(40)
+      expect(
+        events.filter((event) => event.type === "channel-join-failed")
+      ).toEqual([])
+
+      await wait(25)
+      expect(socket.sent.filter((line) => line === "JOIN #gamma")).toHaveLength(
+        1
+      )
+      expect(
+        events.filter((event) => event.type === "channel-join-failed")
+      ).toEqual([])
+
+      await wait(120)
+      expect(
+        socket.sent.filter((line) => line === "JOIN #gamma").length
+      ).toBeGreaterThanOrEqual(2)
+      expect(
+        events.filter((event) => event.type === "channel-join-failed")
+      ).toEqual([{ type: "channel-join-failed", channel: "gamma" }])
+    } finally {
+      client.close()
+    }
+  })
+
+  test("paces probeSendStatus JOINs on send sockets and parts after USERSTATE", async () => {
+    FakeWebSocket.instances = []
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
+
+    const events: TwitchChatEvent[] = []
+    const client = new TwitchChatClient((event) => events.push(event), "send", {
+      joinBucketCapacity: 2,
+      joinBucketWindowMs: 45,
+      joinAckTimeoutMs: 100,
+    })
+
+    try {
+      client.openSendSession({ accessToken: "tok", nick: "me" })
+      const socket = FakeWebSocket.instances[0]
+      socket.receive(":tmi.twitch.tv 001 me :Welcome, GLHF!")
+
+      client.probeSendStatus(["one", "two", "three"])
+
+      expect(socket.sent.filter((line) => line.startsWith("JOIN "))).toEqual([
+        "JOIN #one",
+        "JOIN #two",
+      ])
+
+      socket.receive(
+        ":me!me@me.tmi.twitch.tv JOIN #one",
+        "@badges=;color=;display-name=Me;mod=0;subscriber=0 :tmi.twitch.tv USERSTATE #one"
+      )
+      expect(socket.sent).toContain("PART #one")
+
+      await wait(60)
+      expect(socket.sent).toContain("JOIN #three")
+    } finally {
+      client.close()
+    }
+  })
+
+  test("handles A -> B -> A race by PARTing pending B and ignoring late B echoes", () => {
+    FakeWebSocket.instances = []
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
+
+    const events: TwitchChatEvent[] = []
+    const client = new TwitchChatClient((event) => events.push(event), "read", {
+      joinBucketCapacity: 15,
+      joinBucketWindowMs: 10_000,
+      joinAckTimeoutMs: 5_000,
+    })
+
+    try {
+      client.setChannels(["a"])
+      const socket = FakeWebSocket.instances[0]
+      socket.receive(
+        ":tmi.twitch.tv 001 justinfan1 :Welcome, GLHF!",
+        ":justinfan1!justinfan1@justinfan1.tmi.twitch.tv JOIN #a"
+      )
+
+      client.setChannels(["b"])
+      expect(socket.sent).toContain("PART #a")
+      expect(socket.sent).toContain("JOIN #b")
+
+      client.setChannels(["a"])
+      expect(socket.sent).toContain("PART #b")
+
+      const joinedBefore = events.filter(
+        (event) => event.type === "channel-joined"
+      ).length
+      socket.receive(
+        ":justinfan1!justinfan1@justinfan1.tmi.twitch.tv JOIN #b",
+        "@room-id=999 :tmi.twitch.tv ROOMSTATE #b",
+        "@id=1;room-id=999 :u!u@u.tmi.twitch.tv PRIVMSG #b :stale"
+      )
+
+      expect(
+        events.filter((event) => event.type === "channel-joined")
+      ).toHaveLength(joinedBefore)
+      expect(events.filter((event) => event.type === "room-state")).toEqual([])
+      expect(events.filter((event) => event.type === "message")).toEqual([])
+      expect(
+        socket.sent.filter((line) => line === "PART #b").length
+      ).toBeGreaterThanOrEqual(2)
+    } finally {
+      client.close()
+    }
+  })
+})

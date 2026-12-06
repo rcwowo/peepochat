@@ -49,6 +49,15 @@ export function parseIrcJoinChannel(rest: string): string | null {
   return match?.[1] ?? null
 }
 
+export function isIrcPartLine(rest: string): boolean {
+  return /^:\S+ PART #\S+/i.test(rest)
+}
+
+export function parseIrcPartChannel(rest: string): string | null {
+  const match = rest.match(/^:\S+ PART #(\S+)/i)
+  return match?.[1] ?? null
+}
+
 export function isIrcRoomStateLine(rest: string): boolean {
   return /^:\S+ ROOMSTATE #\S+/i.test(rest)
 }
