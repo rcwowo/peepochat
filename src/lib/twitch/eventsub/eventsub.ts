@@ -13,7 +13,21 @@ const CREATE_CONCURRENCY = 3
 const DELETE_CONCURRENCY = 3
 const CREATE_RETRY_MAX = 5
 const CREATE_RETRY_FALLBACK_MS = 1_000
+const TRANSIENT_RETRY_MIN_MS = 2_000
+const TRANSIENT_RETRY_MAX_MS = 60_000
 const OWNER_TEARDOWN_MS = 0
+export const MAX_EVENTSUB_SESSION_SUBSCRIPTIONS = 290
+
+export type TwitchEventSubClientOptions = {
+  maxSubscriptions?: number
+  welcomeTimeoutMs?: number
+  retryMinMs?: number
+  retryMaxMs?: number
+  reconnectMinMs?: number
+  reconnectMaxMs?: number
+  createSubscription?: typeof createTwitchEventSubSubscription
+  deleteSubscription?: typeof deleteTwitchEventSubSubscription
+}
 
 export type TwitchEventSubAuth = {
   accessToken: string
@@ -51,7 +65,7 @@ type ActiveSubscription = {
   condition: Record<string, string>
   channelLogin: string | null
   helixId: string | null
-  status: "pending" | "enabled" | "failed"
+  status: "pending" | "enabled" | "failed" | "rejected"
 }
 
 type SessionWelcomePayload = {
@@ -128,6 +142,13 @@ function sleep(ms: number): Promise<void> {
   })
 }
 
+function isTransientSubscriptionError(error: unknown): boolean {
+  if (error instanceof TwitchApiError) {
+    return error.status === 429 || error.status >= 500
+  }
+  return true
+}
+
 function desiredSignature(
   subscriptions: Iterable<TwitchEventSubDesiredSubscription>
 ): string {
@@ -144,6 +165,14 @@ function desiredSignature(
 }
 
 export class TwitchEventSubClient {
+  private readonly maxSubscriptions: number
+  private readonly welcomeTimeoutMs: number
+  private readonly retryMinMs: number
+  private readonly retryMaxMs: number
+  private readonly reconnectMinMs: number
+  private readonly reconnectMaxMs: number
+  private readonly createSubscriptionFn: typeof createTwitchEventSubSubscription
+  private readonly deleteSubscriptionFn: typeof deleteTwitchEventSubSubscription
   private auth: TwitchEventSubAuth | null = null
   private handlers: TwitchEventSubHandlers = {}
   private desired = new Map<string, TwitchEventSubDesiredSubscription>()
@@ -154,8 +183,11 @@ export class TwitchEventSubClient {
   private keepaliveTimeoutSeconds = 10
   private lastMessageAt = 0
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null
+  private welcomeTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private retryTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectAttempt = 0
+  private transientRetryAttempt = 0
   private shouldReconnect = false
   private connectGeneration = 0
   private syncGeneration = 0
@@ -167,6 +199,20 @@ export class TwitchEventSubClient {
   private permissionDeniedKeys = new Set<string>()
   private ownerCount = 0
   private ownerTeardownTimer: ReturnType<typeof setTimeout> | null = null
+
+  constructor(options: TwitchEventSubClientOptions = {}) {
+    this.maxSubscriptions =
+      options.maxSubscriptions ?? MAX_EVENTSUB_SESSION_SUBSCRIPTIONS
+    this.welcomeTimeoutMs = options.welcomeTimeoutMs ?? SUBSCRIBE_TIMEOUT_MS
+    this.retryMinMs = options.retryMinMs ?? TRANSIENT_RETRY_MIN_MS
+    this.retryMaxMs = options.retryMaxMs ?? TRANSIENT_RETRY_MAX_MS
+    this.reconnectMinMs = options.reconnectMinMs ?? RECONNECT_MIN_MS
+    this.reconnectMaxMs = options.reconnectMaxMs ?? RECONNECT_MAX_MS
+    this.createSubscriptionFn =
+      options.createSubscription ?? createTwitchEventSubSubscription
+    this.deleteSubscriptionFn =
+      options.deleteSubscription ?? deleteTwitchEventSubSubscription
+  }
 
   retain() {
     this.ownerCount += 1
@@ -235,13 +281,22 @@ export class TwitchEventSubClient {
         subscription.version,
         subscription.condition
       )
+      if (next.has(key)) {
+        next.set(key, subscription)
+        continue
+      }
+      if (next.size >= this.maxSubscriptions) {
+        continue
+      }
       next.set(key, subscription)
     }
 
     const nextSignature = desiredSignature(next.values())
     const signatureChanged = nextSignature !== this.desiredSignature
-    if (signatureChanged) {
-      this.permissionDeniedKeys.clear()
+    for (const key of this.permissionDeniedKeys) {
+      if (!next.has(key)) {
+        this.permissionDeniedKeys.delete(key)
+      }
     }
 
     for (const [key, desired] of next) {
@@ -270,7 +325,10 @@ export class TwitchEventSubClient {
     this.connectGeneration += 1
     this.syncGeneration += 1
     this.syncQueued = false
+    this.transientRetryAttempt = 0
     this.clearReconnectTimer()
+    this.clearRetryTimer()
+    this.clearWelcomeTimer()
     this.clearKeepaliveTimer()
     this.sessionId = null
     this.closeSocket(this.migratingFromSocket)
@@ -288,14 +346,24 @@ export class TwitchEventSubClient {
       const active = this.active.get(key)
       if (!active) return true
       if (active.status === "failed") return true
+      if (active.status === "rejected") continue
       if (active.status === "pending" && !active.helixId) {
-        // Create already in flight or waiting; don't force another wave.
         continue
       }
       if (active.status !== "enabled") return true
     }
     for (const key of this.active.keys()) {
       if (!this.desired.has(key)) return true
+    }
+    return false
+  }
+
+  private hasRetryableFailedSubscriptions(): boolean {
+    for (const key of this.desired.keys()) {
+      if (this.permissionDeniedKeys.has(key)) continue
+      if (this.active.get(key)?.status === "failed") {
+        return true
+      }
     }
     return false
   }
@@ -325,9 +393,12 @@ export class TwitchEventSubClient {
     options?: { isReconnectMigration?: boolean }
   ) {
     this.clearReconnectTimer()
+    this.clearWelcomeTimer()
     this.clearKeepaliveTimer()
 
     if (!options?.isReconnectMigration) {
+      this.clearRetryTimer()
+      this.transientRetryAttempt = 0
       this.closeSocket(this.migratingFromSocket)
       this.migratingFromSocket = null
       this.closeSocket(this.socket)
@@ -340,6 +411,7 @@ export class TwitchEventSubClient {
     const socket = new WebSocket(url)
     this.socket = socket
     this.lastMessageAt = Date.now()
+    this.armWelcomeTimeout(socket, generation)
 
     socket.onopen = () => {
       if (!this.isLiveSocket(socket, generation)) {
@@ -347,13 +419,16 @@ export class TwitchEventSubClient {
       }
       this.reconnectAttempt = 0
       this.lastMessageAt = Date.now()
+      if (generation === this.connectGeneration && this.socket === socket) {
+        this.armWelcomeTimeout(socket, generation)
+      }
     }
 
     socket.onmessage = (event) => {
       if (!this.isLiveSocket(socket, generation)) {
         return
       }
-      this.handleMessage(event.data)
+      this.handleMessage(event.data, socket, generation)
     }
 
     socket.onclose = () => {
@@ -368,7 +443,10 @@ export class TwitchEventSubClient {
       if (this.socket === socket) {
         this.socket = null
       }
+      this.clearWelcomeTimer()
       this.clearKeepaliveTimer()
+      this.clearRetryTimer()
+      this.transientRetryAttempt = 0
 
       if (this.migratingFromSocket) {
         this.closeSocket(this.migratingFromSocket)
@@ -390,7 +468,7 @@ export class TwitchEventSubClient {
     }
   }
 
-  private handleMessage(raw: unknown) {
+  private handleMessage(raw: unknown, socket: WebSocket, generation: number) {
     if (typeof raw !== "string") return
 
     let frame: EventSubFrame
@@ -412,15 +490,21 @@ export class TwitchEventSubClient {
     }
 
     this.lastMessageAt = Date.now()
+    const isCurrentSocket =
+      generation === this.connectGeneration && this.socket === socket
 
     switch (messageType) {
       case "session_welcome":
-        this.handleWelcome(frame.payload)
+        if (isCurrentSocket) {
+          this.handleWelcome(frame.payload)
+        }
         break
       case "session_keepalive":
         break
       case "session_reconnect":
-        this.handleReconnect(frame.payload)
+        if (isCurrentSocket) {
+          this.handleReconnect(frame.payload)
+        }
         break
       case "notification":
         this.handleNotification(frame)
@@ -439,6 +523,8 @@ export class TwitchEventSubClient {
     const sessionId = asString(session?.id)
     if (!sessionId) return
 
+    this.clearWelcomeTimer()
+
     const keepalive = session?.keepalive_timeout_seconds
     if (
       typeof keepalive === "number" &&
@@ -456,7 +542,8 @@ export class TwitchEventSubClient {
       this.migratingFromSocket = null
     } else {
       this.active.clear()
-      this.permissionDeniedKeys.clear()
+      this.transientRetryAttempt = 0
+      this.clearRetryTimer()
     }
 
     this.queueSyncSubscriptions()
@@ -468,8 +555,20 @@ export class TwitchEventSubClient {
       (payload as SessionReconnectPayload).session?.reconnect_url
     )
     if (!reconnectUrl) {
-      this.closeSocket(this.socket)
+      this.connectGeneration += 1
+      this.syncGeneration += 1
+      this.clearWelcomeTimer()
+      this.clearKeepaliveTimer()
+      this.clearRetryTimer()
+      this.transientRetryAttempt = 0
+      const currentSocket = this.socket
+      const migratingSocket = this.migratingFromSocket
       this.socket = null
+      this.migratingFromSocket = null
+      this.sessionId = null
+      this.active.clear()
+      this.closeSocket(migratingSocket)
+      this.closeSocket(currentSocket)
       this.scheduleReconnect()
       return
     }
@@ -567,6 +666,7 @@ export class TwitchEventSubClient {
     if (!auth || !sessionId) return
 
     const generation = ++this.syncGeneration
+    this.clearRetryTimer()
 
     const staleHelixIds: string[] = []
     for (const [key, active] of [...this.active]) {
@@ -590,7 +690,7 @@ export class TwitchEventSubClient {
             deleteCursor += 1
             if (!subscriptionId) continue
             try {
-              await deleteTwitchEventSubSubscription({
+              await this.deleteSubscriptionFn({
                 accessToken: auth.accessToken,
                 clientId: auth.clientId,
                 subscriptionId,
@@ -602,17 +702,22 @@ export class TwitchEventSubClient {
         }
       )
       await Promise.all(deleteWorkers)
-      if (generation !== this.syncGeneration) return
+      if (generation !== this.syncGeneration || this.sessionId !== sessionId) {
+        return
+      }
     }
 
     const toCreate: TwitchEventSubDesiredSubscription[] = []
     for (const [key, desired] of this.desired) {
-      const existing = this.active.get(key)
-      if (existing?.status === "enabled") {
-        existing.channelLogin = desired.channelLogin ?? null
+      if (this.permissionDeniedKeys.has(key)) {
         continue
       }
-      if (existing?.status === "pending") {
+      const existing = this.active.get(key)
+      if (
+        existing?.status === "enabled" ||
+        existing?.status === "pending" ||
+        existing?.status === "rejected"
+      ) {
         existing.channelLogin = desired.channelLogin ?? null
         continue
       }
@@ -630,14 +735,18 @@ export class TwitchEventSubClient {
     }
 
     if (toCreate.length === 0) {
+      if (!this.hasRetryableFailedSubscriptions()) {
+        this.transientRetryAttempt = 0
+      }
       return
     }
 
-    let authFailureReported = false
+    let expiredReported = false
+    let hadTransientFailure = false
     let cursor = 0
     const workerCount = Math.min(CREATE_CONCURRENCY, toCreate.length)
     const workers = Array.from({ length: workerCount }, async () => {
-      while (cursor < toCreate.length) {
+      while (cursor < toCreate.length && !expiredReported) {
         const desired = toCreate[cursor]
         cursor += 1
         if (!desired) {
@@ -668,32 +777,62 @@ export class TwitchEventSubClient {
             return
           }
           pending.helixId = created.id
-          pending.status = created.status === "enabled" ? "enabled" : "pending"
-          if (pending.status === "pending") {
-            pending.status = "enabled"
-          }
+          pending.status = "enabled"
         } catch (error) {
-          if (generation !== this.syncGeneration) {
+          if (
+            generation !== this.syncGeneration ||
+            this.sessionId !== sessionId
+          ) {
             return
           }
           if (error instanceof TwitchApiError && error.status === 409) {
             pending.status = "enabled"
             continue
           }
-          pending.status = "failed"
-          if (!authFailureReported && error instanceof TwitchApiError) {
-            if (error.status === 401) {
-              authFailureReported = true
+          if (error instanceof TwitchApiError && error.status === 401) {
+            pending.status = "failed"
+            if (!expiredReported) {
+              expiredReported = true
               auth.onAuthFailure?.("expired")
-            } else if (error.status === 403) {
-              authFailureReported = true
-              this.permissionDeniedKeys.add(key)
             }
+            continue
           }
+          if (error instanceof TwitchApiError && error.status === 403) {
+            pending.status = "failed"
+            this.permissionDeniedKeys.add(key)
+            continue
+          }
+          if (isTransientSubscriptionError(error)) {
+            pending.status = "failed"
+            hadTransientFailure = true
+            continue
+          }
+          pending.status = "rejected"
         }
       }
     })
     await Promise.all(workers)
+
+    if (generation !== this.syncGeneration || this.sessionId !== sessionId) {
+      return
+    }
+
+    if (expiredReported) {
+      for (const active of this.active.values()) {
+        if (active.status === "pending" && !active.helixId) {
+          active.status = "failed"
+        }
+      }
+      this.clearRetryTimer()
+      return
+    }
+
+    if (hadTransientFailure || this.hasRetryableFailedSubscriptions()) {
+      this.scheduleTransientRetry()
+    } else {
+      this.transientRetryAttempt = 0
+      this.clearRetryTimer()
+    }
   }
 
   private async createSubscriptionWithRetry({
@@ -710,7 +849,7 @@ export class TwitchEventSubClient {
     let attempt = 0
     while (true) {
       try {
-        return await createTwitchEventSubSubscription({
+        return await this.createSubscriptionFn({
           accessToken: auth.accessToken,
           clientId: auth.clientId,
           subscription: {
@@ -747,22 +886,79 @@ export class TwitchEventSubClient {
     }
   }
 
+  private armWelcomeTimeout(socket: WebSocket, generation: number) {
+    this.clearWelcomeTimer()
+    this.welcomeTimer = setTimeout(() => {
+      this.welcomeTimer = null
+      if (generation !== this.connectGeneration || this.socket !== socket) {
+        return
+      }
+      this.connectGeneration += 1
+      this.syncGeneration += 1
+      this.clearKeepaliveTimer()
+      this.clearRetryTimer()
+      this.transientRetryAttempt = 0
+      this.sessionId = null
+      this.active.clear()
+      const oldMigrating = this.migratingFromSocket
+      this.migratingFromSocket = null
+      this.socket = null
+      this.closeSocket(oldMigrating)
+      this.closeSocket(socket)
+      if (this.shouldReconnect && this.desired.size > 0 && this.auth) {
+        this.scheduleReconnect()
+      }
+    }, this.welcomeTimeoutMs)
+  }
+
   private armKeepaliveWatch() {
     this.clearKeepaliveTimer()
     const timeoutMs = Math.max(
       this.keepaliveTimeoutSeconds * 1000 + 2_000,
-      SUBSCRIBE_TIMEOUT_MS
+      this.welcomeTimeoutMs
     )
     this.keepaliveTimer = setInterval(() => {
       if (!this.shouldReconnect) return
       if (Date.now() - this.lastMessageAt > timeoutMs) {
-        this.closeSocket(this.socket)
+        this.connectGeneration += 1
+        this.syncGeneration += 1
+        this.clearKeepaliveTimer()
+        this.clearWelcomeTimer()
+        this.clearRetryTimer()
+        this.transientRetryAttempt = 0
+        const currentSocket = this.socket
+        const migratingSocket = this.migratingFromSocket
         this.socket = null
+        this.migratingFromSocket = null
         this.sessionId = null
         this.active.clear()
+        this.closeSocket(migratingSocket)
+        this.closeSocket(currentSocket)
         this.scheduleReconnect()
       }
     }, 1_000)
+  }
+
+  private scheduleTransientRetry() {
+    if (!this.sessionId || !this.auth || this.desired.size === 0) {
+      return
+    }
+    if (this.retryTimer) return
+
+    const delay = Math.min(
+      this.retryMaxMs,
+      this.retryMinMs * 2 ** this.transientRetryAttempt
+    )
+    this.transientRetryAttempt += 1
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null
+      if (!this.sessionId || !this.auth || this.desired.size === 0) {
+        return
+      }
+      if (this.needsSubscriptionSync()) {
+        this.queueSyncSubscriptions()
+      }
+    }, delay)
   }
 
   private scheduleReconnect() {
@@ -772,8 +968,8 @@ export class TwitchEventSubClient {
     if (this.reconnectTimer) return
 
     const delay = Math.min(
-      RECONNECT_MAX_MS,
-      RECONNECT_MIN_MS * 2 ** this.reconnectAttempt
+      this.reconnectMaxMs,
+      this.reconnectMinMs * 2 ** this.reconnectAttempt
     )
     this.reconnectAttempt += 1
     this.reconnectTimer = setTimeout(() => {
@@ -797,6 +993,20 @@ export class TwitchEventSubClient {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
+    }
+  }
+
+  private clearRetryTimer() {
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
+  }
+
+  private clearWelcomeTimer() {
+    if (this.welcomeTimer) {
+      clearTimeout(this.welcomeTimer)
+      this.welcomeTimer = null
     }
   }
 
