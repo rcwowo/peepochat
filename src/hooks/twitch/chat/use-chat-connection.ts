@@ -100,7 +100,7 @@ type UseChatConnectionOptions = {
   emotes: Pick<ChatEmotesApi, "clearEmotesForRoomIds" | "clearAllEmoteState">
   recentMessages: Pick<
     RecentMessagesApi,
-    "clearHistoryForLogins" | "clearAllHistoryState"
+    "clearHistoryForLogins" | "clearAllHistoryState" | "markReadDisconnected"
   >
   send: Pick<ChatSendApi, "clearAllSendBlocks" | "resetRateLimiter">
   readHandlersRef: React.MutableRefObject<ReadClientHandlers>
@@ -144,7 +144,8 @@ export function useChatConnection({
   } = roomStore
   const { flushPendingForLogins, flushAllPending } = timeline
   const { clearEmotesForRoomIds, clearAllEmoteState } = emotes
-  const { clearHistoryForLogins, clearAllHistoryState } = recentMessages
+  const { clearHistoryForLogins, clearAllHistoryState, markReadDisconnected } =
+    recentMessages
   const { clearAllSendBlocks, resetRateLimiter } = send
 
   const readClientRef = React.useRef<TwitchChatClient | null>(
@@ -399,6 +400,9 @@ export function useChatConnection({
       const handlers = readHandlersRef.current
       switch (event.type) {
         case "connection-lost":
+          if (readJoinedChannelsRef.current.size > 0) {
+            markReadDisconnected([...readJoinedChannelsRef.current])
+          }
           handleReadConnectionLost(event.reason)
           break
         case "connected":
@@ -415,10 +419,10 @@ export function useChatConnection({
           markConnectionSyncedIfReady()
           break
         case "disconnected":
+          if (readJoinedChannelsRef.current.size > 0) {
+            markReadDisconnected([...readJoinedChannelsRef.current])
+          }
           readJoinedChannelsRef.current.clear()
-          senderStateRef.current = createEmptySenderState()
-          selfStatesRef.current.clear()
-          setSelfStates({})
           setConnectionState((prev) => ({
             ...prev,
             connected: false,
@@ -570,14 +574,13 @@ export function useChatConnection({
     handleReadConnectionLost,
     hasAnnouncedConnectedRef,
     markConnectionSyncedIfReady,
+    markReadDisconnected,
     pendingConnectRef,
     pendingChatModesNoticeRef,
     readClientRef,
     readHandlersRef,
     readJoinedChannelsRef,
     roomsRef,
-    selfStatesRef,
-    senderStateRef,
     syncedChannelsRef,
     updateRoom,
     updateSelfState,
@@ -755,6 +758,11 @@ export function useChatConnection({
       if (!hasAuth || syncedChannelsRef.current.length === 0) {
         sendConnectKeyRef.current = ""
         releaseSendClient(sendClientRef)
+        if (!hasAuth) {
+          senderStateRef.current = createEmptySenderState()
+          selfStatesRef.current.clear()
+          setSelfStates({})
+        }
         setSendConnectionState({
           connected: false,
           connecting: false,
@@ -793,9 +801,11 @@ export function useChatConnection({
     },
     [
       getSendClient,
+      selfStatesRef,
       sendClientRef,
       sendConnectKeyRef,
       sendHandlersRef,
+      senderStateRef,
       syncedChannelsRef,
     ]
   )

@@ -11,15 +11,20 @@ import { LIVE_MESSAGES_PER_CHANNEL_DEFAULT } from "@/lib/peepochat/peepochat-con
 import {
   appendTimelineWithinLimit,
   getTimelineMessageIds,
+  mergeReconnectGapTimeline,
   partitionTimeline,
   partitionTimelineWithKnownIds,
   purgeDeletedChatEntries,
   purgeMessagesFromUsers,
   trimTimeline,
+  type DisconnectTimelineAnchor,
   type TimelineMatchableMessage,
 } from "@/lib/twitch/chat/timeline"
 import { normalizeChannelLogin } from "@/lib/twitch/channel/channel"
-import type { TwitchSystemMessage } from "@/lib/twitch/chat/chat"
+import type {
+  TwitchChatMessage,
+  TwitchSystemMessage,
+} from "@/lib/twitch/chat/chat"
 import type {
   TwitchChatRoomState,
   TwitchTimelineItem,
@@ -368,6 +373,100 @@ export function useTimeline({
     [hideBlockedUsersRef, isUserBlockedRef, trimWithLimit, updateRoom]
   )
 
+  const mergeReconnectTimeline = React.useCallback(
+    (
+      login: string,
+      items: TwitchTimelineItem[],
+      anchor: DisconnectTimelineAnchor,
+      createGapDivider?: () => TwitchTimelineItem
+    ): {
+      insertedMessages: TwitchChatMessage[]
+      missingMessagesPossible: boolean
+    } => {
+      const normalized = normalizeChannelLogin(login)
+      flushLiveTimelineBatchRef.current(normalized)
+
+      let insertedItems: TwitchTimelineItem[] = []
+      let insertedMessages: TwitchChatMessage[] = []
+      let missingMessagesPossible = false
+
+      const visibleItems = items.filter((item) => {
+        if (
+          item.kind === "chat" &&
+          hideBlockedUsersRef.current &&
+          isUserBlockedRef.current(item.message.userId, item.message.userName)
+        ) {
+          return false
+        }
+        return true
+      })
+
+      updateRoom(normalized, (room) => {
+        const merged = mergeReconnectGapTimeline({
+          existingTimeline: room.timeline,
+          fetchedMessages: visibleItems,
+          anchor,
+          limit: liveMessageLimitRef.current,
+          createGapDivider,
+        })
+
+        insertedItems = merged.insertedItems
+        insertedMessages = merged.insertedMessages
+        missingMessagesPossible = merged.missingMessagesPossible
+
+        if (merged.timeline === room.timeline) {
+          return room
+        }
+
+        return {
+          ...room,
+          timeline: merged.timeline,
+        }
+      })
+
+      if (insertedItems.length > 0) {
+        onTimelineItemsRef.current?.(normalized, insertedItems, { flush: true })
+      }
+
+      return { insertedMessages, missingMessagesPossible }
+    },
+    [hideBlockedUsersRef, isUserBlockedRef, updateRoom]
+  )
+
+  const insertDisconnectGapDivider = React.useCallback(
+    (
+      login: string,
+      anchor: DisconnectTimelineAnchor,
+      divider: TwitchTimelineItem
+    ) => {
+      const normalized = normalizeChannelLogin(login)
+      flushLiveTimelineBatchRef.current(normalized)
+
+      updateRoom(normalized, (room) => {
+        const merged = mergeReconnectGapTimeline({
+          existingTimeline: room.timeline,
+          fetchedMessages: [],
+          anchor: {
+            ...anchor,
+            lastLiveMessageId: anchor.lastLiveMessageId ?? "__disconnect__",
+          },
+          limit: liveMessageLimitRef.current,
+          createGapDivider: () => divider,
+        })
+
+        if (merged.timeline === room.timeline) {
+          return room
+        }
+
+        return {
+          ...room,
+          timeline: merged.timeline,
+        }
+      })
+    },
+    [updateRoom]
+  )
+
   const clearHistoricalTimeline = React.useCallback(
     (login?: string) => {
       const clearRoom = (room: TwitchChatRoomState): TwitchChatRoomState => {
@@ -533,6 +632,8 @@ export function useTimeline({
     flushLiveTimelineBatchRef,
     queueLiveRoomTimeline,
     prependHistoricalTimeline,
+    mergeReconnectTimeline,
+    insertDisconnectGapDivider,
     clearHistoricalTimeline,
     appendRoomSystemMessage,
     appendSystemMessageToAllRooms,

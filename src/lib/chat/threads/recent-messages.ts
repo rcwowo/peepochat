@@ -23,6 +23,8 @@ export const RECENT_MESSAGES_UNAVAILABLE_TEXT =
   "Recent chat history isn't available for this channel."
 export const RECENT_MESSAGES_ERROR_TEXT =
   "Couldn't load recent messages right now."
+export const RECENT_MESSAGES_GAP_DIVIDER_TEXT =
+  "Some messages may be missing from while you were disconnected."
 
 type RecentMessagesResponse = {
   messages?: string[]

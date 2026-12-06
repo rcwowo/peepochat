@@ -274,6 +274,281 @@ export function getTimelineMessageIds(timeline: TwitchTimelineItem[]) {
   return ids
 }
 
+export type DisconnectTimelineAnchor = {
+  lastLiveMessageId: string | null
+  lastLiveTimestampMs: number | null
+  disconnectedAtMs: number
+}
+
+export type MergeReconnectGapResult = {
+  timeline: TwitchTimelineItem[]
+  insertedItems: TwitchTimelineItem[]
+  insertedMessages: TwitchChatMessage[]
+  missingMessagesPossible: boolean
+}
+
+function parseEntryTimestampMs(entry: TwitchTimelineItem): number | null {
+  const parsed = Date.parse(entry.message.receivedAt)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+export function captureDisconnectTimelineAnchor(
+  timeline: TwitchTimelineItem[],
+  disconnectedAtMs = Date.now()
+): DisconnectTimelineAnchor {
+  for (let index = timeline.length - 1; index >= 0; index -= 1) {
+    const entry = timeline[index]!
+    if (entry.kind === "chat" && !entry.isHistorical) {
+      return {
+        lastLiveMessageId: entry.message.id,
+        lastLiveTimestampMs: parseEntryTimestampMs(entry),
+        disconnectedAtMs,
+      }
+    }
+  }
+
+  for (let index = timeline.length - 1; index >= 0; index -= 1) {
+    const entry = timeline[index]!
+    if (entry.kind === "chat") {
+      return {
+        lastLiveMessageId: entry.message.id,
+        lastLiveTimestampMs: parseEntryTimestampMs(entry),
+        disconnectedAtMs,
+      }
+    }
+  }
+
+  return {
+    lastLiveMessageId: null,
+    lastLiveTimestampMs: null,
+    disconnectedAtMs,
+  }
+}
+
+function findDisconnectInsertBoundary(
+  timeline: TwitchTimelineItem[],
+  anchor: DisconnectTimelineAnchor
+): number {
+  if (anchor.lastLiveMessageId !== null) {
+    for (let index = timeline.length - 1; index >= 0; index -= 1) {
+      if (timeline[index]!.message.id === anchor.lastLiveMessageId) {
+        return index + 1
+      }
+    }
+  }
+
+  const cutoffMs = anchor.lastLiveTimestampMs ?? anchor.disconnectedAtMs
+  for (let index = timeline.length - 1; index >= 0; index -= 1) {
+    const ts = parseEntryTimestampMs(timeline[index]!)
+    if (ts !== null && ts <= cutoffMs) {
+      return index + 1
+    }
+  }
+
+  return timeline.length
+}
+
+export function mergeReconnectGapTimeline({
+  existingTimeline,
+  fetchedMessages,
+  anchor,
+  limit,
+  createGapDivider,
+}: {
+  existingTimeline: TwitchTimelineItem[]
+  fetchedMessages: TwitchTimelineItem[]
+  anchor: DisconnectTimelineAnchor
+  limit: number
+  createGapDivider?: () => TwitchTimelineItem
+}): MergeReconnectGapResult {
+  const knownIds = getTimelineMessageIds(existingTimeline)
+  const insertBoundary = findDisconnectInsertBoundary(existingTimeline, anchor)
+  const prefix = existingTimeline.slice(0, insertBoundary)
+  const suffix = existingTimeline.slice(insertBoundary)
+
+  const dedupedFetched: TwitchTimelineItem[] = []
+  const seenFetchedIds = new Set<string>()
+  for (const item of fetchedMessages) {
+    if (seenFetchedIds.has(item.message.id)) {
+      continue
+    }
+    seenFetchedIds.add(item.message.id)
+    dedupedFetched.push(item)
+  }
+
+  let candidates: TwitchTimelineItem[] = []
+  let missingMessagesPossible = false
+
+  const anchorIndex =
+    anchor.lastLiveMessageId !== null
+      ? dedupedFetched.findIndex(
+          (item) => item.message.id === anchor.lastLiveMessageId
+        )
+      : -1
+
+  if (anchorIndex !== -1) {
+    candidates = dedupedFetched.slice(anchorIndex + 1)
+  } else {
+    const prefixChatIds = new Set<string>()
+    for (const item of prefix) {
+      if (item.kind === "chat") {
+        prefixChatIds.add(item.message.id)
+      }
+    }
+
+    let lastOverlapIndex = -1
+    if (prefixChatIds.size > 0) {
+      for (let index = dedupedFetched.length - 1; index >= 0; index -= 1) {
+        if (prefixChatIds.has(dedupedFetched[index]!.message.id)) {
+          lastOverlapIndex = index
+          break
+        }
+      }
+    }
+
+    if (lastOverlapIndex !== -1) {
+      candidates = dedupedFetched.slice(lastOverlapIndex + 1)
+    } else if (dedupedFetched.length === 0) {
+      if (anchor.lastLiveMessageId !== null || prefixChatIds.size > 0) {
+        missingMessagesPossible = true
+      }
+    } else {
+      const parsedTimestamps = dedupedFetched.map((item) =>
+        parseEntryTimestampMs(item)
+      )
+      const allTimestampsValid = parsedTimestamps.every((ts) => ts !== null)
+
+      if (!allTimestampsValid) {
+        missingMessagesPossible = true
+      } else if (anchor.lastLiveTimestampMs !== null) {
+        let oldestFetchedTs = Number.POSITIVE_INFINITY
+        for (const ts of parsedTimestamps) {
+          if (ts !== null && ts < oldestFetchedTs) {
+            oldestFetchedTs = ts
+          }
+        }
+
+        if (oldestFetchedTs > anchor.lastLiveTimestampMs) {
+          missingMessagesPossible = true
+        }
+
+        candidates = dedupedFetched.filter((_, index) => {
+          const ts = parsedTimestamps[index]
+          return ts !== null && ts > anchor.lastLiveTimestampMs!
+        })
+      } else if (
+        anchor.lastLiveMessageId === null &&
+        prefixChatIds.size === 0
+      ) {
+        candidates = dedupedFetched.filter((_, index) => {
+          const ts = parsedTimestamps[index]
+          return ts !== null && ts >= anchor.disconnectedAtMs
+        })
+      } else {
+        missingMessagesPossible = true
+      }
+    }
+  }
+
+  const insertedItems: TwitchTimelineItem[] = []
+  const insertedMessages: TwitchChatMessage[] = []
+  for (const item of candidates) {
+    if (knownIds.has(item.message.id)) {
+      continue
+    }
+
+    const ts = parseEntryTimestampMs(item)
+    if (
+      anchor.lastLiveTimestampMs !== null &&
+      ts !== null &&
+      ts < anchor.lastLiveTimestampMs
+    ) {
+      continue
+    }
+
+    knownIds.add(item.message.id)
+    const normalizedItem: TwitchTimelineItem = {
+      ...item,
+      isHistorical: false,
+    }
+    insertedItems.push(normalizedItem)
+    if (normalizedItem.kind === "chat") {
+      insertedMessages.push(normalizedItem.message)
+    }
+  }
+
+  const orderedInserted = insertedItems
+    .map((item, index) => ({
+      item,
+      index,
+      ts: parseEntryTimestampMs(item),
+    }))
+    .sort((left, right) => {
+      if (left.ts !== null && right.ts !== null && left.ts !== right.ts) {
+        return left.ts - right.ts
+      }
+      return left.index - right.index
+    })
+    .map((entry) => entry.item)
+
+  const mergedPostDisconnect: TwitchTimelineItem[] = []
+  if (missingMessagesPossible && createGapDivider) {
+    const divider = createGapDivider()
+    mergedPostDisconnect.push({ ...divider, isHistorical: false })
+  }
+
+  let candidateIndex = 0
+  let suffixIndex = 0
+  while (
+    candidateIndex < orderedInserted.length &&
+    suffixIndex < suffix.length
+  ) {
+    const candidate = orderedInserted[candidateIndex]!
+    const suffixEntry = suffix[suffixIndex]!
+    const candidateTs = parseEntryTimestampMs(candidate)
+    const suffixTs = parseEntryTimestampMs(suffixEntry)
+
+    if (candidateTs !== null && suffixTs !== null) {
+      if (candidateTs <= suffixTs) {
+        mergedPostDisconnect.push(candidate)
+        candidateIndex += 1
+      } else {
+        mergedPostDisconnect.push(suffixEntry)
+        suffixIndex += 1
+      }
+    } else {
+      mergedPostDisconnect.push(candidate)
+      candidateIndex += 1
+    }
+  }
+
+  while (candidateIndex < orderedInserted.length) {
+    mergedPostDisconnect.push(orderedInserted[candidateIndex]!)
+    candidateIndex += 1
+  }
+
+  while (suffixIndex < suffix.length) {
+    mergedPostDisconnect.push(suffix[suffixIndex]!)
+    suffixIndex += 1
+  }
+
+  if (orderedInserted.length === 0 && !missingMessagesPossible) {
+    return {
+      timeline: existingTimeline,
+      insertedItems: [],
+      insertedMessages: [],
+      missingMessagesPossible: false,
+    }
+  }
+
+  return {
+    timeline: trimTimeline([...prefix, ...mergedPostDisconnect], limit),
+    insertedItems: orderedInserted,
+    insertedMessages,
+    missingMessagesPossible,
+  }
+}
+
 export type SenderState = {
   color: string | null
   badges: TwitchBadge[]
