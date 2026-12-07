@@ -12,11 +12,13 @@ import type { ChannelSearchIntent } from "@/components/shell/channel-search-dial
 import { useHotkeyRegistry } from "@/hooks/use-hotkey-registry"
 import { getAltHintKey } from "@/lib/hotkeys/alt-hints"
 import type { ChatSearchCommittedFilter } from "@/lib/search/chat-search"
+import { lazyWithPreload, preloadIntentProps } from "@/lib/lazy-with-preload"
 
-const LazyChannelSearchDialog = React.lazy(async () => {
-  const module = await import("@/components/shell/channel-search-dialog")
-  return { default: module.ChannelSearchDialog }
-})
+const LazyChannelSearchDialog = lazyWithPreload(() =>
+  import("@/components/shell/channel-search-dialog").then(
+    (module) => module.ChannelSearchDialog
+  )
+)
 
 export function ChannelSearch() {
   const [open, setOpen] = React.useState(false)
@@ -73,6 +75,7 @@ export function ChannelSearch() {
             variant="outline"
             size="sm"
             onClick={openDialog}
+            {...preloadIntentProps(LazyChannelSearchDialog.preload)}
             className="relative flex h-7 cursor-pointer items-center gap-1.5 border border-border px-1.5 text-sm"
             aria-label="Search messages"
             aria-keyshortcuts="Control+F Meta+F Alt+F"

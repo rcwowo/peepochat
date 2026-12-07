@@ -67,6 +67,8 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
+import { preloadIntentProps } from "@/lib/lazy-with-preload"
+import { AddChannelDialog, PlayerPage } from "@/pages/dashboard-lazy"
 
 function channelLabel(login: string, displayName?: string) {
   return displayName ?? login
@@ -516,6 +518,7 @@ function ChannelContextMenu({
                   icon: PlayIcon,
                   label: isWatching ? "Go to stream" : "Watch",
                   onSelect: onWatch,
+                  onIntent: PlayerPage.preload,
                 },
               ]}
             />
@@ -829,6 +832,7 @@ export function ChannelSidebar({ onAddChannel }: { onAddChannel: () => void }) {
       data-add-channel=""
       className="relative size-11 shrink-0 rounded-full"
       onClick={onAddChannel}
+      {...preloadIntentProps(AddChannelDialog.preload)}
     >
       <PlusIcon className="size-5 shrink-0" strokeWidth={2.5} />
       <AltHint

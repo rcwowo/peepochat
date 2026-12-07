@@ -30,31 +30,14 @@ import { ChatPage } from "@/pages/chat-page"
 import { TtsSidebar } from "@/components/tts/tts-sidebar"
 import { TtsProvider } from "@/lib/tts/tts-provider"
 import { cn } from "@/lib/utils"
-
-const AddChannelDialog = React.lazy(async () => {
-  const module = await import("@/components/sidebar/add-channel-dialog")
-  return { default: module.AddChannelDialog }
-})
-const CommandPalette = React.lazy(async () => {
-  const module = await import("@/components/shell/command-palette")
-  return { default: module.CommandPalette }
-})
-const OnboardingDialog = React.lazy(async () => {
-  const module = await import("@/components/onboarding/onboarding-dialog")
-  return { default: module.OnboardingDialog }
-})
-const ChatvoiceImportDialog = React.lazy(async () => {
-  const module = await import("@/components/chatvoice/chatvoice-import-dialog")
-  return { default: module.ChatvoiceImportDialog }
-})
-const SettingsDialog = React.lazy(async () => {
-  const module = await import("@/components/settings/settings-dialog")
-  return { default: module.SettingsDialog }
-})
-const PlayerPage = React.lazy(async () => {
-  const module = await import("@/pages/player-page")
-  return { default: module.PlayerPage }
-})
+import {
+  AddChannelDialog,
+  ChatvoiceImportDialog,
+  CommandPalette,
+  OnboardingDialog,
+  PlayerPage,
+  SettingsDialog,
+} from "@/pages/dashboard-lazy"
 
 function DashboardLayout() {
   const { ready, needsOnboarding, completeOnboarding } = usePeepochatSettings()
