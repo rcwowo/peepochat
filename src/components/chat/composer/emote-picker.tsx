@@ -455,7 +455,10 @@ function EmoteGridBody({
 
   const focusEmoteIndex = React.useCallback(
     (targetIndex: number) => {
-      const clamped = Math.max(0, Math.min(orderedEmotes.length - 1, targetIndex))
+      const clamped = Math.max(
+        0,
+        Math.min(orderedEmotes.length - 1, targetIndex)
+      )
       const location = rowIndexByEmoteIndex.get(clamped)
       if (!location) {
         return
@@ -520,9 +523,7 @@ function EmoteGridBody({
             return
           }
           const nextItem =
-            nextRow.items[
-              Math.min(location.colIndex, nextRow.items.length - 1)
-            ]
+            nextRow.items[Math.min(location.colIndex, nextRow.items.length - 1)]
           if (nextItem) {
             focusEmoteIndex(nextItem.index)
           }
@@ -535,9 +536,7 @@ function EmoteGridBody({
             return
           }
           const prevItem =
-            prevRow.items[
-              Math.min(location.colIndex, prevRow.items.length - 1)
-            ]
+            prevRow.items[Math.min(location.colIndex, prevRow.items.length - 1)]
           if (prevItem) {
             focusEmoteIndex(prevItem.index)
           }

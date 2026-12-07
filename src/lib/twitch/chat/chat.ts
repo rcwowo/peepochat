@@ -1164,7 +1164,11 @@ export class TwitchChatClient {
       clearTimeout(this.heartbeatTimer)
       this.heartbeatTimer = null
     }
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.welcomeReceived) {
+    if (
+      !this.ws ||
+      this.ws.readyState !== WebSocket.OPEN ||
+      !this.welcomeReceived
+    ) {
       return
     }
 

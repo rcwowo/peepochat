@@ -39,21 +39,23 @@ describe("user-avatars negative caching and cache clearing", () => {
     setSystemTime(new Date(start))
 
     let shouldFail = true
-    const fetchMock = spyOn(globalThis, "fetch").mockImplementation((async () => {
-      if (shouldFail) {
-        return new Response("", { status: 400 })
-      }
-      return jsonResponse({
-        data: [
-          {
-            id: "1",
-            login: "alice",
-            display_name: "Alice",
-            profile_image_url: "https://cdn.example/alice.png",
-          },
-        ],
-      })
-    }) as typeof fetch)
+    const fetchMock = spyOn(globalThis, "fetch").mockImplementation(
+      (async () => {
+        if (shouldFail) {
+          return new Response("", { status: 400 })
+        }
+        return jsonResponse({
+          data: [
+            {
+              id: "1",
+              login: "alice",
+              display_name: "Alice",
+              profile_image_url: "https://cdn.example/alice.png",
+            },
+          ],
+        })
+      }) as unknown as typeof fetch
+    )
 
     expect(await fetchUserAvatarUrl("alice", "tok", "cid")).toBeNull()
     expect(fetchMock).toHaveBeenCalledTimes(1)

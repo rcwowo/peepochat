@@ -245,7 +245,10 @@ describe("replaceSevenTvChannelEmotesFromSet ordering", () => {
       if (url.includes("7tv.io/v3/users/twitch/123")) {
         return Promise.resolve(
           json({
-            user: { id: "u7", connections: [{ platform: "TWITCH", id: "123" }] },
+            user: {
+              id: "u7",
+              connections: [{ platform: "TWITCH", id: "123" }],
+            },
             emote_set: { id: "set-initial", emotes: [] },
           })
         )

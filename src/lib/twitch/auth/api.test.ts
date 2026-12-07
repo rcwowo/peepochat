@@ -305,16 +305,18 @@ describe("fetchTwitchUsersByLogin", () => {
     )
 
     expect(fetchMock).toHaveBeenCalledTimes(2)
-    expect(call(fetchMock, 0).url.searchParams.getAll("login")).toHaveLength(100)
+    expect(call(fetchMock, 0).url.searchParams.getAll("login")).toHaveLength(
+      100
+    )
     expect(call(fetchMock, 1).url.searchParams.getAll("login")).toHaveLength(50)
     expect(users.map((user) => user.login)).toEqual(logins)
   })
 
   test("skips the request entirely for empty input", async () => {
     const fetchMock = mockFetch()
-    expect(await fetchTwitchUsersByLogin([" ", "#", ""], TOKEN, CLIENT)).toEqual(
-      []
-    )
+    expect(
+      await fetchTwitchUsersByLogin([" ", "#", ""], TOKEN, CLIENT)
+    ).toEqual([])
     expect(fetchMock).not.toHaveBeenCalled()
   })
 

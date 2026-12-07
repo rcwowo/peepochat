@@ -20,7 +20,7 @@ const RESIZE_SCROLL_GUARD_MS = 400
 const ITEM_SIZE_CACHE_PRUNE_SLACK = 128
 
 export function pruneVirtualizerItemSizeCache(
-  cache: Map<string | number, number>,
+  cache: Map<string | number | bigint, number>,
   live: TwitchTimelineItem[],
   paused: TwitchTimelineItem[] | null,
   slack = ITEM_SIZE_CACHE_PRUNE_SLACK
@@ -30,7 +30,7 @@ export function pruneVirtualizerItemSizeCache(
     return 0
   }
 
-  const activeKeys = new Set<string | number>()
+  const activeKeys = new Set<string | number | bigint>()
   for (const entry of live) {
     activeKeys.add(entry.message.id)
   }
@@ -153,7 +153,9 @@ export function reconcilePausedTimeline<T extends TwitchTimelineItem>(
     }
   }
   const newTailCount =
-    lastOverlapLiveIndex === -1 ? live.length : live.length - 1 - lastOverlapLiveIndex
+    lastOverlapLiveIndex === -1
+      ? live.length
+      : live.length - 1 - lastOverlapLiveIndex
   const dropMissingPrefix = newTailCount === 0 || live.length < paused.length
 
   let changed = false
