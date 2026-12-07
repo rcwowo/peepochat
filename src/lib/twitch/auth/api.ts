@@ -212,7 +212,8 @@ export async function fetchTwitchUsersById(
 export async function fetchTwitchUsersByLogin(
   logins: string[],
   accessToken: string,
-  clientId: string
+  clientId: string,
+  options?: { signal?: AbortSignal }
 ): Promise<TwitchUser[]> {
   const normalized = [
     ...new Set(
@@ -243,6 +244,7 @@ export async function fetchTwitchUsersByLogin(
         `https://api.twitch.tv/helix/users?${params.toString()}`,
         {
           headers: helixHeaders(accessToken, clientId),
+          signal: options?.signal,
         }
       )
 
@@ -1069,7 +1071,8 @@ function parseHelixLiveStream(stream: HelixStreamPayload): TwitchLiveStream {
 export async function fetchLiveStreamsByLogin(
   logins: string[],
   accessToken: string,
-  clientId: string
+  clientId: string,
+  options?: { signal?: AbortSignal }
 ): Promise<TwitchLiveStream[]> {
   const normalized = [
     ...new Set(
@@ -1098,7 +1101,10 @@ export async function fetchLiveStreamsByLogin(
 
       const response = await helixFetch(
         `https://api.twitch.tv/helix/streams?${params.toString()}`,
-        { headers: helixHeaders(accessToken, clientId) }
+        {
+          headers: helixHeaders(accessToken, clientId),
+          signal: options?.signal,
+        }
       )
 
       if (!response.ok) {
@@ -1136,19 +1142,27 @@ type HelixFollowedChannelListResponse = {
   pagination?: { cursor?: string }
 }
 
+export const MAX_FOLLOWED_CHANNELS_PAGES = 20
+
 export async function fetchTwitchFollowedChannels({
   userId,
   accessToken,
   clientId,
   onPage,
+  maxPages = MAX_FOLLOWED_CHANNELS_PAGES,
+  signal,
 }: {
   userId: string
   accessToken: string
   clientId: string
   onPage?: (channels: TwitchFollowedChannel[]) => void
+  maxPages?: number
+  signal?: AbortSignal
 }): Promise<TwitchFollowedChannel[]> {
   const channels: TwitchFollowedChannel[] = []
+  const seenCursors = new Set<string>()
   let cursor: string | undefined
+  let pages = 0
 
   do {
     const params = new URLSearchParams({
@@ -1161,7 +1175,7 @@ export async function fetchTwitchFollowedChannels({
 
     const response = await helixFetch(
       `https://api.twitch.tv/helix/channels/followed?${params.toString()}`,
-      { headers: helixHeaders(accessToken, clientId) }
+      { headers: helixHeaders(accessToken, clientId), signal }
     )
 
     if (!response.ok) {
@@ -1182,7 +1196,13 @@ export async function fetchTwitchFollowedChannels({
       })
     }
     onPage?.(channels)
-    cursor = payload.pagination?.cursor
+    pages += 1
+    const nextCursor = payload.pagination?.cursor
+    if (!nextCursor || pages >= maxPages || seenCursors.has(nextCursor)) {
+      break
+    }
+    seenCursors.add(nextCursor)
+    cursor = nextCursor
   } while (cursor)
 
   return channels
@@ -1192,13 +1212,19 @@ export async function fetchFollowedLiveStreams({
   userId,
   accessToken,
   clientId,
+  maxPages = MAX_FOLLOWED_CHANNELS_PAGES,
+  signal,
 }: {
   userId: string
   accessToken: string
   clientId: string
+  maxPages?: number
+  signal?: AbortSignal
 }): Promise<TwitchLiveStream[]> {
   const streams: TwitchLiveStream[] = []
+  const seenCursors = new Set<string>()
   let cursor: string | undefined
+  let pages = 0
 
   do {
     const params = new URLSearchParams({
@@ -1211,7 +1237,7 @@ export async function fetchFollowedLiveStreams({
 
     const response = await helixFetch(
       `https://api.twitch.tv/helix/streams/followed?${params.toString()}`,
-      { headers: helixHeaders(accessToken, clientId) }
+      { headers: helixHeaders(accessToken, clientId), signal }
     )
 
     if (!response.ok) {
@@ -1224,7 +1250,13 @@ export async function fetchFollowedLiveStreams({
 
     const payload = (await response.json()) as HelixStreamListResponse
     streams.push(...(payload.data ?? []).map(parseHelixLiveStream))
-    cursor = payload.pagination?.cursor
+    pages += 1
+    const nextCursor = payload.pagination?.cursor
+    if (!nextCursor || pages >= maxPages || seenCursors.has(nextCursor)) {
+      break
+    }
+    seenCursors.add(nextCursor)
+    cursor = nextCursor
   } while (cursor)
 
   return streams
@@ -1241,7 +1273,8 @@ export type TwitchChannelInformation = {
 export async function fetchChannelsByBroadcasterId(
   broadcasterIds: string[],
   accessToken: string,
-  clientId: string
+  clientId: string,
+  options?: { signal?: AbortSignal }
 ): Promise<TwitchChannelInformation[]> {
   const normalized = [
     ...new Set(
@@ -1270,7 +1303,10 @@ export async function fetchChannelsByBroadcasterId(
 
       const response = await helixFetch(
         `https://api.twitch.tv/helix/channels?${params.toString()}`,
-        { headers: helixHeaders(accessToken, clientId) }
+        {
+          headers: helixHeaders(accessToken, clientId),
+          signal: options?.signal,
+        }
       )
 
       if (!response.ok) {

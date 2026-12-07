@@ -4,6 +4,7 @@ import { toast } from "sonner"
 import type { AppConfig, TwitchAccount } from "@/lib/peepochat/peepochat-config"
 import { getAccount } from "@/lib/peepochat/peepochat-config"
 import { fetchIvrTwitchUserProfile } from "@/lib/ivr/ivr-api"
+import { clearUserAvatarCache } from "@/lib/twitch/channel/user-avatars"
 import {
   resetTwitchAuthInvalidation,
   subscribeToTwitchAuthInvalidation,
@@ -74,6 +75,7 @@ export function useTwitchAuth({
   }, [])
 
   const clearAccount = React.useCallback(() => {
+    clearUserAvatarCache()
     updateConfig((current) => {
       if (!current.twitch.account) {
         return current

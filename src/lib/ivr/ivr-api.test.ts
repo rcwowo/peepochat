@@ -2,6 +2,7 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
 
 import {
   IvrApiError,
+  clearIvrCache,
   fetchIvrTwitchModVip,
   fetchIvrTwitchSubage,
   fetchIvrTwitchUserProfile,
@@ -29,6 +30,7 @@ function requestedUrl(fetchMock: ReturnType<typeof mockFetch>, call = 0) {
 }
 
 afterEach(() => {
+  clearIvrCache()
   mock.restore()
 })
 
@@ -227,5 +229,57 @@ describe("fetchIvrTwitchModVip", () => {
       (caught: unknown) => caught
     )
     expect((error as IvrApiError).status).toBe(429)
+  })
+
+  test("deduplicates concurrent modvip and subage calls and caches results", async () => {
+    let resolveModVip!: (response: Response) => void
+    let resolveSubage!: (response: Response) => void
+
+    const fetchMock = spyOn(globalThis, "fetch").mockImplementation(((
+      input: RequestInfo | URL
+    ) => {
+      const url = String(input)
+      if (url.includes("/modvip/")) {
+        return new Promise<Response>((resolve) => {
+          resolveModVip = resolve
+        })
+      }
+      return new Promise<Response>((resolve) => {
+        resolveSubage = resolve
+      })
+    }) as typeof fetch)
+
+    const modA = fetchIvrTwitchModVip("Streamer")
+    const modB = fetchIvrTwitchModVip("#streamer")
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    resolveModVip(jsonResponse({ mods: [], vips: [], ttl: 60 }))
+    const [resModA, resModB] = await Promise.all([modA, modB])
+    expect(resModA).toEqual(resModB)
+
+    await fetchIvrTwitchModVip("streamer")
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    const subA = fetchIvrTwitchSubage({
+      userLogin: "Alice",
+      channelLogin: "Streamer",
+    })
+    const subB = fetchIvrTwitchSubage({
+      userLogin: "@alice",
+      channelLogin: "#streamer",
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    resolveSubage(
+      jsonResponse({ statusHidden: false, streak: null, cumulative: null })
+    )
+    const [resSubA, resSubB] = await Promise.all([subA, subB])
+    expect(resSubA).toEqual(resSubB)
+
+    await fetchIvrTwitchSubage({
+      userLogin: "alice",
+      channelLogin: "streamer",
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 })

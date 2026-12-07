@@ -4,8 +4,10 @@ import {
   fetchLiveStreamsByLogin,
   type TwitchLiveStream,
 } from "@/lib/twitch/auth/api"
+import { createVisibilityPoller } from "@/lib/net/visibility-poller"
 
 const LIVE_POLL_INTERVAL_MS = 45_000
+const LIVE_POLL_HIDDEN_INTERVAL_MS = 180_000
 const EMPTY_LIVE_LOGINS = new Set<string>()
 const EMPTY_LIVE_STREAMS = new Map<string, TwitchLiveStream>()
 
@@ -72,14 +74,15 @@ export function useStreamLiveStatus({
     initialPollDoneRef.current = false
     let cancelled = false
 
-    const poll = async () => {
+    const poll = async (signal: AbortSignal) => {
       try {
         const streams = await fetchLiveStreamsByLogin(
           pollLogins,
           accessToken!,
-          clientId!
+          clientId!,
+          { signal }
         )
-        if (cancelled) return
+        if (cancelled || signal.aborted) return
 
         const nextStreams = new Map<string, TwitchLiveStream>()
         for (const stream of streams) {
@@ -106,19 +109,20 @@ export function useStreamLiveStatus({
         setLiveLogins(next)
         setLiveStreamsByLogin(nextStreams)
       } catch {
-        // Keep the last known state on transient failures instead of
-        // flashing every channel offline; the next poll retries.
+        return
       }
     }
 
-    void poll()
-    const interval = window.setInterval(() => {
-      void poll()
-    }, LIVE_POLL_INTERVAL_MS)
+    const poller = createVisibilityPoller({
+      intervalMs: LIVE_POLL_INTERVAL_MS,
+      hiddenIntervalMs: LIVE_POLL_HIDDEN_INTERVAL_MS,
+      run: poll,
+    })
+    poller.start()
 
     return () => {
       cancelled = true
-      window.clearInterval(interval)
+      poller.stop()
     }
   }, [pollingActive, accessToken, clientId, pollLogins])
 

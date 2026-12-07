@@ -405,6 +405,36 @@ describe("paginated endpoints", () => {
     expect(error.status).toBe(500)
   })
 
+  test("fetchTwitchFollowedChannels caps pagination and stops on repeated cursors", async () => {
+    const fetchMock = spyOn(globalThis, "fetch").mockImplementation((async (
+      input: RequestInfo | URL
+    ) => {
+      const after = new URL(String(input)).searchParams.get("after") ?? "0"
+      const index = Number(after)
+      return jsonResponse({
+        data: [
+          {
+            broadcaster_id: String(index + 1),
+            broadcaster_login: `chan${index + 1}`,
+            broadcaster_name: `Chan${index + 1}`,
+            followed_at: "2024-01-01T00:00:00Z",
+          },
+        ],
+        pagination: { cursor: String(index + 1) },
+      })
+    }) as typeof fetch)
+
+    const capped = await fetchTwitchFollowedChannels({
+      userId: "me",
+      accessToken: TOKEN,
+      clientId: CLIENT,
+      maxPages: 3,
+    })
+
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(capped.map((c) => c.login)).toEqual(["chan1", "chan2", "chan3"])
+  })
+
   test("fetchUserChatEmotes paginates and resolves image URLs", async () => {
     const fetchMock = mockFetch(
       jsonResponse({
