@@ -1,4 +1,5 @@
 import * as React from "react"
+import { useVirtualizer } from "@tanstack/react-virtual"
 import { SearchIcon, SmileIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -33,10 +34,36 @@ import {
   determineEmoteRatioBucket,
   emotePickerCellWidthClass,
   emotePickerEmoteKey,
+  packEmotePickerRows,
   sortPickerEmotes,
   type EmoteRatioBucket,
 } from "@/lib/chat/emotes/picker-layout"
 import { cn } from "@/lib/utils"
+
+const DEFAULT_RATIO_BUCKET: EmoteRatioBucket = 1
+const EMOTE_ROW_HEIGHT_PX = 36
+const EMOTE_ROW_GAP_PX = 4
+const EMOTE_GRID_PADDING_PX = 6
+const FALLBACK_GRID_WIDTH_PX = 304
+const MAX_CACHED_RATIO_BUCKETS = 4096
+
+const knownEmoteRatioBuckets = new Map<string, EmoteRatioBucket>()
+
+function rememberEmoteRatioBucket(key: string, bucket: EmoteRatioBucket) {
+  if (bucket === DEFAULT_RATIO_BUCKET && !knownEmoteRatioBuckets.has(key)) {
+    return
+  }
+  if (
+    !knownEmoteRatioBuckets.has(key) &&
+    knownEmoteRatioBuckets.size >= MAX_CACHED_RATIO_BUCKETS
+  ) {
+    const oldest = knownEmoteRatioBuckets.keys().next().value
+    if (oldest !== undefined) {
+      knownEmoteRatioBuckets.delete(oldest)
+    }
+  }
+  knownEmoteRatioBuckets.set(key, bucket)
+}
 
 type EmotePickerProps = {
   catalog: ComposerEmoteCatalog
@@ -108,10 +135,13 @@ export function EmotePicker({
     onOpenChange(next)
   }
 
-  const handleSelect = (code: string) => {
-    onSelect(code)
-    onOpenChange(false)
-  }
+  const handleSelect = React.useCallback(
+    (code: string) => {
+      onSelect(code)
+      onOpenChange(false)
+    },
+    [onOpenChange, onSelect]
+  )
 
   const handlePlatformChange = (value: string) => {
     const nextPlatformId = value as EmotePickerPlatformId
@@ -177,9 +207,7 @@ export function EmotePicker({
         onWheel={(event) => event.stopPropagation()}
       >
         {query.trim() ? (
-          <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
-            <EmoteGrid emotes={searchResults} onSelect={handleSelect} />
-          </div>
+          <EmoteGrid emotes={searchResults} onSelect={handleSelect} />
         ) : loading ? (
           <div className="flex flex-1 items-center justify-center p-4 text-center text-sm text-muted-foreground">
             <Spinner
@@ -207,12 +235,10 @@ export function EmotePicker({
                   onSelect={setCategoryId}
                 />
 
-                <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
-                  <EmoteGrid
-                    emotes={resolvedCategory?.emotes ?? []}
-                    onSelect={handleSelect}
-                  />
-                </div>
+                <EmoteGrid
+                  emotes={resolvedCategory?.emotes ?? []}
+                  onSelect={handleSelect}
+                />
               </div>
             ) : null}
           </Tabs>
@@ -338,24 +364,208 @@ function EmoteGridBody({
   emotes: ComposerEmote[]
   onSelect: (code: string) => void
 }) {
-  const [ratioBuckets, setRatioBuckets] = React.useState(
-    () => new Map<string, EmoteRatioBucket>()
+  const scrollContainerRef = React.useRef<HTMLDivElement>(null)
+  const pendingFocusIndexRef = React.useRef<number | null>(null)
+  const [containerWidth, setContainerWidth] = React.useState(0)
+  const [ratioBuckets, setRatioBuckets] = React.useState<
+    Map<string, EmoteRatioBucket>
+  >(() => {
+    const initial = new Map<string, EmoteRatioBucket>()
+    for (const emote of emotes) {
+      const key = emotePickerEmoteKey(emote)
+      const cached = knownEmoteRatioBuckets.get(key)
+      if (cached !== undefined && cached !== DEFAULT_RATIO_BUCKET) {
+        initial.set(key, cached)
+      }
+    }
+    return initial
+  })
+
+  const [orderedEmotes] = React.useState(() =>
+    sortPickerEmotes(
+      emotes,
+      (emote) =>
+        knownEmoteRatioBuckets.get(emotePickerEmoteKey(emote)) ??
+        DEFAULT_RATIO_BUCKET
+    )
   )
 
-  const sortedEmotes = React.useMemo(
-    () =>
-      sortPickerEmotes(emotes, (emote) => {
-        return ratioBuckets.get(emotePickerEmoteKey(emote)) ?? 1
-      }),
-    [emotes, ratioBuckets]
+  React.useLayoutEffect(() => {
+    const element = scrollContainerRef.current
+    if (!element) {
+      return
+    }
+
+    const updateWidth = () => {
+      const nextWidth = element.clientWidth
+      if (nextWidth > 0) {
+        setContainerWidth((current) =>
+          current === nextWidth ? current : nextWidth
+        )
+      }
+    }
+
+    updateWidth()
+    if (typeof ResizeObserver === "undefined") {
+      return
+    }
+
+    const observer = new ResizeObserver(updateWidth)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
+  const rows = React.useMemo(() => {
+    const effectiveWidth =
+      containerWidth > 0 ? containerWidth : FALLBACK_GRID_WIDTH_PX
+    const availableWidth = Math.max(
+      36,
+      effectiveWidth - EMOTE_GRID_PADDING_PX * 2
+    )
+    return packEmotePickerRows(
+      orderedEmotes,
+      (emote) =>
+        ratioBuckets.get(emotePickerEmoteKey(emote)) ?? DEFAULT_RATIO_BUCKET,
+      availableWidth,
+      EMOTE_ROW_GAP_PX
+    )
+  }, [containerWidth, orderedEmotes, ratioBuckets])
+
+  const rowIndexByEmoteIndex = React.useMemo(() => {
+    const map = new Map<number, { rowIndex: number; colIndex: number }>()
+    for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+      const row = rows[rowIndex]!
+      for (let colIndex = 0; colIndex < row.items.length; colIndex += 1) {
+        map.set(row.items[colIndex]!.index, { rowIndex, colIndex })
+      }
+    }
+    return map
+  }, [rows])
+
+  /* eslint-disable-next-line react-hooks/incompatible-library */
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollContainerRef.current,
+    estimateSize: () => EMOTE_ROW_HEIGHT_PX + EMOTE_ROW_GAP_PX,
+    overscan: 4,
+    paddingStart: EMOTE_GRID_PADDING_PX,
+    paddingEnd: EMOTE_GRID_PADDING_PX,
+    enabled: rows.length > 0,
+  })
+
+  const focusEmoteIndex = React.useCallback(
+    (targetIndex: number) => {
+      const clamped = Math.max(0, Math.min(orderedEmotes.length - 1, targetIndex))
+      const location = rowIndexByEmoteIndex.get(clamped)
+      if (!location) {
+        return
+      }
+
+      pendingFocusIndexRef.current = clamped
+      virtualizer.scrollToIndex(location.rowIndex, { align: "auto" })
+
+      const tryFocus = () => {
+        const container = scrollContainerRef.current
+        if (!container || pendingFocusIndexRef.current !== clamped) {
+          return
+        }
+        const button = container.querySelector<HTMLButtonElement>(
+          `button[data-emote-index="${clamped}"]`
+        )
+        if (button) {
+          pendingFocusIndexRef.current = null
+          button.focus()
+        }
+      }
+
+      tryFocus()
+      if (pendingFocusIndexRef.current === clamped) {
+        window.requestAnimationFrame(tryFocus)
+      }
+    },
+    [orderedEmotes.length, rowIndexByEmoteIndex, virtualizer]
+  )
+
+  const handleGridKeyDown = React.useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      const target = event.target as HTMLElement | null
+      const indexAttr = target?.getAttribute("data-emote-index")
+      if (indexAttr === null || indexAttr === undefined) {
+        return
+      }
+
+      const currentIndex = Number.parseInt(indexAttr, 10)
+      if (!Number.isFinite(currentIndex)) {
+        return
+      }
+
+      const location = rowIndexByEmoteIndex.get(currentIndex)
+      if (!location) {
+        return
+      }
+
+      switch (event.key) {
+        case "ArrowRight":
+          event.preventDefault()
+          focusEmoteIndex(currentIndex + 1)
+          return
+        case "ArrowLeft":
+          event.preventDefault()
+          focusEmoteIndex(currentIndex - 1)
+          return
+        case "ArrowDown": {
+          event.preventDefault()
+          const nextRow = rows[location.rowIndex + 1]
+          if (!nextRow) {
+            return
+          }
+          const nextItem =
+            nextRow.items[
+              Math.min(location.colIndex, nextRow.items.length - 1)
+            ]
+          if (nextItem) {
+            focusEmoteIndex(nextItem.index)
+          }
+          return
+        }
+        case "ArrowUp": {
+          event.preventDefault()
+          const prevRow = rows[location.rowIndex - 1]
+          if (!prevRow) {
+            return
+          }
+          const prevItem =
+            prevRow.items[
+              Math.min(location.colIndex, prevRow.items.length - 1)
+            ]
+          if (prevItem) {
+            focusEmoteIndex(prevItem.index)
+          }
+          return
+        }
+        case "Home":
+          event.preventDefault()
+          focusEmoteIndex(0)
+          return
+        case "End":
+          event.preventDefault()
+          focusEmoteIndex(orderedEmotes.length - 1)
+          return
+      }
+    },
+    [focusEmoteIndex, orderedEmotes.length, rowIndexByEmoteIndex, rows]
   )
 
   const noteDimensions = React.useCallback(
     (emote: ComposerEmote, width: number, height: number) => {
       const key = emotePickerEmoteKey(emote)
       const bucket = determineEmoteRatioBucket(width, height)
+      rememberEmoteRatioBucket(key, bucket)
       setRatioBuckets((previous) => {
-        if (previous.get(key) === bucket) return previous
+        const currentBucket = previous.get(key) ?? DEFAULT_RATIO_BUCKET
+        if (currentBucket === bucket) {
+          return previous
+        }
         return new Map(previous).set(key, bucket)
       })
     },
@@ -364,34 +574,67 @@ function EmoteGridBody({
 
   if (emotes.length === 0) {
     return (
-      <div className="flex h-full min-h-20 items-center justify-center p-4 text-center text-xs text-muted-foreground">
+      <div className="flex min-h-20 flex-1 items-center justify-center p-4 text-center text-xs text-muted-foreground">
         None available.
       </div>
     )
   }
 
   return (
-    <div className="flex min-w-0 flex-wrap content-start justify-center gap-1 overflow-x-hidden p-1.5">
-      {sortedEmotes.map((emote) => (
-        <EmoteGridItem
-          key={emotePickerEmoteKey(emote)}
-          emote={emote}
-          ratioBucket={ratioBuckets.get(emotePickerEmoteKey(emote)) ?? 1}
-          onDimensions={noteDimensions}
-          onSelect={onSelect}
-        />
-      ))}
+    <div
+      ref={scrollContainerRef}
+      onKeyDown={handleGridKeyDown}
+      className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain"
+    >
+      <div
+        className="relative w-full"
+        style={{ height: virtualizer.getTotalSize() }}
+      >
+        {virtualizer.getVirtualItems().map((virtualRow) => {
+          const row = rows[virtualRow.index]
+          if (!row) {
+            return null
+          }
+
+          return (
+            <div
+              key={virtualRow.key}
+              className="absolute top-0 left-0 flex w-full justify-center gap-1 px-1.5"
+              style={{
+                height: EMOTE_ROW_HEIGHT_PX,
+                transform: `translateY(${virtualRow.start}px)`,
+              }}
+            >
+              {row.items.map(({ emote, index }) => (
+                <EmoteGridItem
+                  key={emotePickerEmoteKey(emote)}
+                  emote={emote}
+                  emoteIndex={index}
+                  ratioBucket={
+                    ratioBuckets.get(emotePickerEmoteKey(emote)) ??
+                    DEFAULT_RATIO_BUCKET
+                  }
+                  onDimensions={noteDimensions}
+                  onSelect={onSelect}
+                />
+              ))}
+            </div>
+          )
+        })}
+      </div>
     </div>
   )
 }
 
-function EmoteGridItem({
+const EmoteGridItem = React.memo(function EmoteGridItem({
   emote,
+  emoteIndex,
   ratioBucket,
   onDimensions,
   onSelect,
 }: {
   emote: ComposerEmote
+  emoteIndex: number
   ratioBucket: EmoteRatioBucket
   onDimensions: (emote: ComposerEmote, width: number, height: number) => void
   onSelect: (code: string) => void
@@ -409,6 +652,7 @@ function EmoteGridItem({
       <EmoteCardPopover target={target} openOnClick={false}>
         <button
           type="button"
+          data-emote-index={emoteIndex}
           aria-label={emote.code}
           className={cn(
             "grid h-9 w-full min-w-0 cursor-pointer overflow-hidden rounded-md bg-muted/15 transition-colors hover:bg-muted/50",
@@ -431,4 +675,4 @@ function EmoteGridItem({
       </EmoteCardPopover>
     </div>
   )
-}
+})
