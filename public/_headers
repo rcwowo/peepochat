@@ -2,6 +2,19 @@
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 
+# Static non-hashed media assets
+/landing/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
+/branding/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
+/icons/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
+/sounds/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
 # Pages shouldn't be cached so that updates are actually pushed when they come out.
 /deployment.json
   Cache-Control: no-store

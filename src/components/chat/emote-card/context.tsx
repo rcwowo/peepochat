@@ -70,6 +70,10 @@ export function EmoteCardProvider({
   const [ratioBucket, setRatioBucket] = React.useState<EmoteRatioBucket>(1)
   const activeTriggerRef = React.useRef<HTMLElement | null>(null)
   const panelRef = React.useRef<HTMLDivElement>(null)
+  const openStateRef = React.useRef<{
+    open: boolean
+    targetKey: string | null
+  }>({ open: false, targetKey: null })
   const hotkeys = React.useContext(HotkeyRegistryContext)
   const anchorWidth = emoteCardWidthPx(EMOTE_CARD_ANCHOR_BUCKET)
 
@@ -80,6 +84,7 @@ export function EmoteCardProvider({
   })
 
   const resetEmoteCardState = React.useCallback(() => {
+    openStateRef.current = { open: false, targetKey: null }
     setDragOffset({ x: 0, y: 0 })
     setAnchorPosition(null)
     setActiveTarget(null)
@@ -88,6 +93,7 @@ export function EmoteCardProvider({
   }, [])
 
   const closeEmoteCard = React.useCallback(() => {
+    openStateRef.current = { open: false, targetKey: null }
     setOpen(false)
     resetEmoteCardState()
   }, [resetEmoteCardState])
@@ -95,6 +101,10 @@ export function EmoteCardProvider({
   const openEmoteCard = React.useCallback(
     (target: EmoteCardTarget, triggerEl: HTMLElement | null) => {
       const rect = triggerEl?.getBoundingClientRect() ?? null
+      openStateRef.current = {
+        open: true,
+        targetKey: emoteCardTargetKey(target),
+      }
       setRatioBucket(1)
       setActiveTarget(target)
       activeTriggerRef.current = triggerEl
@@ -104,16 +114,12 @@ export function EmoteCardProvider({
     [anchorWidth]
   )
 
-  const isEmoteCardOpenFor = React.useCallback(
-    (target: EmoteCardTarget) => {
-      return (
-        open &&
-        activeTarget !== null &&
-        emoteCardTargetKey(activeTarget) === emoteCardTargetKey(target)
-      )
-    },
-    [activeTarget, open]
-  )
+  const isEmoteCardOpenFor = React.useCallback((target: EmoteCardTarget) => {
+    return (
+      openStateRef.current.open &&
+      openStateRef.current.targetKey === emoteCardTargetKey(target)
+    )
+  }, [])
 
   const toggleEmoteCard = React.useCallback(
     (target: EmoteCardTarget, triggerEl: HTMLElement | null) => {

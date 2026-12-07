@@ -1111,13 +1111,27 @@ function ChatComposerInner({
       const custom = event as CustomEvent<{
         channelLogin?: string
         messageId?: string
+        messageIds?: string[]
       }>
       if (!custom.detail || custom.detail.channelLogin !== channelLogin) return
-      if (!custom.detail.messageId) return
 
-      setReply((current) =>
-        current?.parentMessageId === custom.detail?.messageId ? null : current
-      )
+      const ids = Array.isArray(custom.detail.messageIds)
+        ? custom.detail.messageIds
+        : custom.detail.messageId
+          ? [custom.detail.messageId]
+          : []
+      if (ids.length === 0) return
+
+      const deletedSet = ids.length > 4 ? new Set(ids) : null
+      setReply((current) => {
+        if (!current) {
+          return current
+        }
+        const matched = deletedSet
+          ? deletedSet.has(current.parentMessageId)
+          : ids.includes(current.parentMessageId)
+        return matched ? null : current
+      })
     }
 
     window.addEventListener("peepochat:message-deleted", handler)

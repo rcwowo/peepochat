@@ -4,6 +4,7 @@ import { Blob as NativeBlob } from "node:buffer"
 
 import type { TtsVoiceAssignment } from "@/lib/tts/tts-config"
 import {
+  applyTtsDbMigrations,
   buildUserDirectoryPage,
   closeTtsDatabase,
   deleteSoundEffectAudio,
@@ -242,7 +243,12 @@ describe("sound effect audio", () => {
     await expect(
       restoreSoundEffectAudioBackups([
         { id: "ok", fileName: "ok.wav", mimeType: "audio/wav", data: "AQI=" },
-        { id: "corrupt", fileName: "x.wav", mimeType: "audio/wav", data: "%%%" },
+        {
+          id: "corrupt",
+          fileName: "x.wav",
+          mimeType: "audio/wav",
+          data: "%%%",
+        },
       ])
     ).rejects.toThrow(/x\.wav/)
 
@@ -333,5 +339,28 @@ describe("replaceTtsData", () => {
       (await getAllVoiceAssignments()).map((entry) => entry.userName)
     ).toEqual(["old"])
     expect(await getSoundEffectAudio("old-sound")).toBeDefined()
+  })
+})
+
+describe("applyTtsDbMigrations", () => {
+  test("runs only migrations newer than oldVersion in order", () => {
+    const ran: number[] = []
+    const fakeDb = {} as IDBDatabase
+    const migrations = [
+      { version: 1, migrate: () => ran.push(1) },
+      { version: 2, migrate: () => ran.push(2) },
+      { version: 3, migrate: () => ran.push(3) },
+    ]
+
+    applyTtsDbMigrations(fakeDb, 0, null, migrations)
+    expect(ran).toEqual([1, 2, 3])
+
+    ran.length = 0
+    applyTtsDbMigrations(fakeDb, 1, null, migrations)
+    expect(ran).toEqual([2, 3])
+
+    ran.length = 0
+    applyTtsDbMigrations(fakeDb, 3, null, migrations)
+    expect(ran).toEqual([])
   })
 })

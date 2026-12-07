@@ -49,7 +49,11 @@ const UI_PREFS_SAVE_DELAY_MS = 250
 const BLOCKED_TOAST_ID = "tts-autoplay-blocked"
 const ERROR_TOAST_ID = "tts-speech-error"
 
-type MessageDeletedDetail = { channelLogin?: unknown; messageId?: unknown }
+type MessageDeletedDetail = {
+  channelLogin?: unknown
+  messageId?: unknown
+  messageIds?: unknown
+}
 
 const PLAYER_CALLBACKS = {
   onBlocked: (resume: () => void) => {
@@ -399,7 +403,10 @@ export function TtsProvider({ children }: { children: React.ReactNode }) {
           ? MAX_BIG_CHAT_PENDING_INGEST
           : Math.min(
               MAX_SMALL_CHAT_PENDING_INGEST,
-              Math.max(1, config.maxQueueSize - player.getSnapshot().queue.length)
+              Math.max(
+                1,
+                config.maxQueueSize - player.getSnapshot().queue.length
+              )
             )
 
       ingestQueueRef.current.enqueue(
@@ -418,22 +425,34 @@ export function TtsProvider({ children }: { children: React.ReactNode }) {
       const detail = (event as CustomEvent<MessageDeletedDetail>).detail
       if (
         !detail ||
-        typeof detail.messageId !== "string" ||
         typeof detail.channelLogin !== "string" ||
         normalizeChannelLogin(detail.channelLogin) !== channelRef.current
       ) {
         return
       }
 
-      const deleted = deletedIdsRef.current
-      deleted.add(detail.messageId)
-      if (deleted.size > MAX_TRACKED_DELETIONS) {
-        const oldest = deleted.values().next().value
-        if (oldest !== undefined) {
-          deleted.delete(oldest)
-        }
+      const ids = Array.isArray(detail.messageIds)
+        ? detail.messageIds.filter(
+            (entry): entry is string => typeof entry === "string"
+          )
+        : typeof detail.messageId === "string"
+          ? [detail.messageId]
+          : []
+      if (ids.length === 0) {
+        return
       }
-      player.remove(detail.messageId)
+
+      const deleted = deletedIdsRef.current
+      for (const messageId of ids) {
+        deleted.add(messageId)
+        if (deleted.size > MAX_TRACKED_DELETIONS) {
+          const oldest = deleted.values().next().value
+          if (oldest !== undefined) {
+            deleted.delete(oldest)
+          }
+        }
+        player.remove(messageId)
+      }
     }
 
     window.addEventListener("peepochat:message-deleted", handleDeleted)

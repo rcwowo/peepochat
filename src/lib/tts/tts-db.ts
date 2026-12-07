@@ -2,10 +2,47 @@ import type { TtsVoiceAssignment } from "@/lib/tts/tts-config"
 
 export const TTS_DATABASE_NAME = "peepochat-tts"
 const DB_NAME = TTS_DATABASE_NAME
-const DB_VERSION = 1
 const ASSIGNMENTS_STORE = "assignments"
 const SOUND_EFFECTS_STORE = "soundEffects"
 const MAX_CACHED_VOICE_ASSIGNMENTS = 2_000
+
+export type TtsDbMigration = {
+  version: number
+  migrate: (database: IDBDatabase, transaction: IDBTransaction | null) => void
+}
+
+const TTS_DB_MIGRATIONS: TtsDbMigration[] = [
+  {
+    version: 1,
+    migrate(database) {
+      if (!database.objectStoreNames.contains(ASSIGNMENTS_STORE)) {
+        const store = database.createObjectStore(ASSIGNMENTS_STORE, {
+          keyPath: "userName",
+        })
+        store.createIndex("lastSeenAt", "lastSeenAt", { unique: false })
+      }
+
+      if (!database.objectStoreNames.contains(SOUND_EFFECTS_STORE)) {
+        database.createObjectStore(SOUND_EFFECTS_STORE, { keyPath: "id" })
+      }
+    },
+  },
+]
+
+const DB_VERSION = TTS_DB_MIGRATIONS[TTS_DB_MIGRATIONS.length - 1]!.version
+
+export function applyTtsDbMigrations(
+  database: IDBDatabase,
+  oldVersion: number,
+  transaction: IDBTransaction | null,
+  migrations: readonly TtsDbMigration[] = TTS_DB_MIGRATIONS
+) {
+  for (const migration of migrations) {
+    if (oldVersion < migration.version) {
+      migration.migrate(database, transaction)
+    }
+  }
+}
 
 const voiceAssignmentCache = new Map<string, TtsVoiceAssignment | null>()
 
@@ -65,19 +102,12 @@ function openTtsDatabase(): Promise<IDBDatabase> {
 
     const request = indexedDB.open(DB_NAME, DB_VERSION)
 
-    request.onupgradeneeded = () => {
-      const database = request.result
-
-      if (!database.objectStoreNames.contains(ASSIGNMENTS_STORE)) {
-        const store = database.createObjectStore(ASSIGNMENTS_STORE, {
-          keyPath: "userName",
-        })
-        store.createIndex("lastSeenAt", "lastSeenAt", { unique: false })
-      }
-
-      if (!database.objectStoreNames.contains(SOUND_EFFECTS_STORE)) {
-        database.createObjectStore(SOUND_EFFECTS_STORE, { keyPath: "id" })
-      }
+    request.onupgradeneeded = (event) => {
+      applyTtsDbMigrations(
+        request.result,
+        event.oldVersion,
+        request.transaction
+      )
     }
 
     const release = () => {

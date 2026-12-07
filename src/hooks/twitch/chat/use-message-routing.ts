@@ -8,7 +8,7 @@ import { devChatLogger } from "@/lib/dev-logger"
 import { hydrateSystemMessageDetails } from "@/lib/chat/emotes/emotes"
 import {
   applyDeletedBehaviorToTimeline,
-  notifyChatMessageDeleted,
+  notifyChatMessagesDeleted,
   selfStateFromMessage,
   type TimelineMatchableMessage,
 } from "@/lib/twitch/chat/timeline"
@@ -188,8 +188,8 @@ export function useMessageRouting({
         return { ...room, timeline: result.timeline }
       })
 
-      for (const messageId of deletedMessageIds) {
-        notifyChatMessageDeleted(login, messageId)
+      if (deletedMessageIds.length > 0) {
+        notifyChatMessagesDeleted(login, deletedMessageIds)
       }
     },
     [deletedMessagesBehaviorRef, flushLiveTimelineBatchRef, updateRoom]
@@ -284,19 +284,17 @@ export function useMessageRouting({
       }
 
       flushLiveTimelineBatchRef.current(login)
+      let clearedMessageIds: string[] = []
       updateRoom(login, (room) => {
         const deletedMessageIds = room.timeline.flatMap((entry) =>
           entry.kind === "chat" || entry.kind === "suspicious"
             ? [entry.message.id]
             : []
         )
+        clearedMessageIds = deletedMessageIds
 
         if (deletedMessageIds.length === 0) {
           return room
-        }
-
-        for (const messageId of deletedMessageIds) {
-          notifyChatMessageDeleted(login, messageId)
         }
 
         return {
@@ -306,6 +304,9 @@ export function useMessageRouting({
           ),
         }
       })
+      if (clearedMessageIds.length > 0) {
+        notifyChatMessagesDeleted(login, clearedMessageIds)
+      }
     },
     [
       appendRoomSystemMessage,

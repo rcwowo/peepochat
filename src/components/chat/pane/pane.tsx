@@ -301,6 +301,10 @@ function ChatPaneInner({
     composerInputRef.current?.focus()
   }, [])
 
+  const handleComposerFocus = React.useCallback(() => {
+    rememberFocusedPane(channelLogin)
+  }, [channelLogin, rememberFocusedPane])
+
   const label = displayName ?? channelLogin
   const liveStream =
     liveStreamOverride !== undefined
@@ -818,7 +822,7 @@ function ChatPaneInner({
                 showTwitchBadges={showTwitchBadges}
                 showMemberBadges={showMemberBadges}
                 composerInputRef={composerInputRef}
-                onComposerFocus={() => rememberFocusedPane(channelLogin)}
+                onComposerFocus={handleComposerFocus}
               />
             </div>
             <ChatChattersPanel

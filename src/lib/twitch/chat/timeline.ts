@@ -12,19 +12,38 @@ import type {
   TwitchTimelineItem,
 } from "@/lib/twitch/chat/types"
 
+export type ChatMessagesDeletedDetail = {
+  channelLogin: string
+  messageIds: string[]
+  messageId?: string
+}
+
+export function notifyChatMessagesDeleted(
+  channelLogin: string,
+  messageIds: string[]
+) {
+  if (typeof window === "undefined" || messageIds.length === 0) {
+    return
+  }
+
+  const detail: ChatMessagesDeletedDetail = {
+    channelLogin,
+    messageIds,
+    ...(messageIds.length === 1 ? { messageId: messageIds[0] } : {}),
+  }
+
+  window.dispatchEvent(
+    new CustomEvent<ChatMessagesDeletedDetail>("peepochat:message-deleted", {
+      detail,
+    })
+  )
+}
+
 export function notifyChatMessageDeleted(
   channelLogin: string,
   messageId: string
 ) {
-  if (typeof window === "undefined") {
-    return
-  }
-
-  window.dispatchEvent(
-    new CustomEvent("peepochat:message-deleted", {
-      detail: { channelLogin, messageId },
-    })
-  )
+  notifyChatMessagesDeleted(channelLogin, [messageId])
 }
 
 export type TimelineMatchableMessage = {
@@ -364,7 +383,10 @@ export function appendLiveTimelineWithIndex(
   if (toAdd.length >= limit) {
     rebuildRoomTimelineIndex(index, nextTimeline)
   } else {
-    const dropped = Math.max(0, base.length + toAdd.length - nextTimeline.length)
+    const dropped = Math.max(
+      0,
+      base.length + toAdd.length - nextTimeline.length
+    )
     for (let i = 0; i < dropped; i += 1) {
       const droppedId = base[i]!.message.id
       index.ids.delete(droppedId)

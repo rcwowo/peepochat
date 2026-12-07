@@ -115,10 +115,11 @@ export function useChannelMessageHighlights(
   channelLogin: string
 ): ReadonlyMap<string, ChannelMessageHighlight> {
   const login = normalizeChannelLogin(channelLogin)
-
-  return React.useSyncExternalStore(
-    (onStoreChange) => subscribeChannel(login, onStoreChange),
-    () => getChannelMap(login),
-    () => getChannelMap(login)
+  const subscribe = React.useCallback(
+    (onStoreChange: () => void) => subscribeChannel(login, onStoreChange),
+    [login]
   )
+  const getSnapshot = React.useCallback(() => getChannelMap(login), [login])
+
+  return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }

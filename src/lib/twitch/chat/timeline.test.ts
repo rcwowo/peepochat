@@ -16,6 +16,7 @@ import {
   getTimelineMessageIds,
   mergeReconnectGapTimeline,
   notifyChatMessageDeleted,
+  notifyChatMessagesDeleted,
   partitionTimeline,
   partitionTimelineWithKnownIds,
   purgeDeletedChatEntries,
@@ -409,7 +410,20 @@ describe("notifyChatMessageDeleted", () => {
 
     notifyChatMessageDeleted("chan", "msg-1")
 
-    expect(received).toEqual([{ channelLogin: "chan", messageId: "msg-1" }])
+    expect(received).toEqual([
+      { channelLogin: "chan", messageIds: ["msg-1"], messageId: "msg-1" },
+    ])
+  })
+
+  test("batches multiple deletions into a single event and skips empty batches", () => {
+    window.addEventListener("peepochat:message-deleted", listener)
+
+    notifyChatMessagesDeleted("chan", [])
+    notifyChatMessagesDeleted("chan", ["msg-1", "msg-2", "msg-3"])
+
+    expect(received).toEqual([
+      { channelLogin: "chan", messageIds: ["msg-1", "msg-2", "msg-3"] },
+    ])
   })
 })
 

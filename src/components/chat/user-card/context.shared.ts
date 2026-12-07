@@ -10,6 +10,10 @@ export type UserCardContextValue = {
     triggerEl: HTMLElement | null
   ) => void
   isUserCardOpenFor: (target: UserCardTarget) => boolean
+  subscribeToTargetOpen: (
+    target: UserCardTarget,
+    listener: () => void
+  ) => () => void
 }
 
 export const UserCardContext = React.createContext<UserCardContextValue | null>(
