@@ -22,6 +22,7 @@ import {
   type EmoteCatalogEntry,
 } from "@/lib/chat/emotes/emotes"
 import { SEVENTV_EMOTE_FLAG_ZERO_WIDTH } from "@/lib/seventv/emotes"
+import type { TwitchEmote } from "@/lib/twitch/chat/chat"
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -197,7 +198,7 @@ describe("hydrateMessageEmotes zero-width overlay idempotence", () => {
 
     const raw = {
       text: "PeepoHappy cvHazmat RainTime",
-      emotes: [],
+      emotes: [] as TwitchEmote[],
     }
 
     const first = hydrateMessageEmotes(raw, catalog)

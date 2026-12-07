@@ -16,20 +16,8 @@ import {
 import { cn } from "@/lib/utils"
 import { APP_BRANDING } from "@/lib/branding"
 import { getAppVersion } from "@/lib/changelog"
-import { AboutTab } from "@/components/settings/about-tab"
-import { AppearanceTab } from "@/components/settings/appearance-tab"
-import { ChatTab } from "@/components/settings/chat-tab"
-import { ChangelogTab } from "@/components/settings/changelog-tab"
-import { HelpTab } from "@/components/settings/help-tab"
-import { DataManagementTab } from "@/components/settings/data-management-tab"
-import { HighlightsTab } from "@/components/settings/highlights-tab"
-import { UsersTab } from "@/components/settings/users-tab"
-import { PlayerTab } from "@/components/settings/player-tab"
-import { TtsCommandsTab } from "@/components/settings/tts/tts-commands-tab"
+import { Spinner } from "@/components/ui/spinner"
 import { useSpeechAvailability } from "@/hooks/tts/use-browser-voices"
-import { TtsSoundsTab } from "@/components/settings/tts/tts-sounds-tab"
-import { TtsSpeechTab } from "@/components/settings/tts/tts-speech-tab"
-import { TtsVoicesTab } from "@/components/settings/tts/tts-voices-tab"
 import { IS_DEV } from "@/lib/dev/is-dev"
 import {
   ABOUT_CATEGORY,
@@ -44,12 +32,76 @@ import {
   shouldPreventSettingsDismiss,
 } from "@/lib/settings/settings-portaled-layers"
 
+const AboutTab = React.lazy(async () => {
+  const module = await import("@/components/settings/about-tab")
+  return { default: module.AboutTab }
+})
+const AppearanceTab = React.lazy(async () => {
+  const module = await import("@/components/settings/appearance-tab")
+  return { default: module.AppearanceTab }
+})
+const ChatTab = React.lazy(async () => {
+  const module = await import("@/components/settings/chat-tab")
+  return { default: module.ChatTab }
+})
+const ChangelogTab = React.lazy(async () => {
+  const module = await import("@/components/settings/changelog-tab")
+  return { default: module.ChangelogTab }
+})
+const HelpTab = React.lazy(async () => {
+  const module = await import("@/components/settings/help-tab")
+  return { default: module.HelpTab }
+})
+const DataManagementTab = React.lazy(async () => {
+  const module = await import("@/components/settings/data-management-tab")
+  return { default: module.DataManagementTab }
+})
+const HighlightsTab = React.lazy(async () => {
+  const module = await import("@/components/settings/highlights-tab")
+  return { default: module.HighlightsTab }
+})
+const UsersTab = React.lazy(async () => {
+  const module = await import("@/components/settings/users-tab")
+  return { default: module.UsersTab }
+})
+const PlayerTab = React.lazy(async () => {
+  const module = await import("@/components/settings/player-tab")
+  return { default: module.PlayerTab }
+})
+const TtsCommandsTab = React.lazy(async () => {
+  const module = await import("@/components/settings/tts/tts-commands-tab")
+  return { default: module.TtsCommandsTab }
+})
+const TtsSoundsTab = React.lazy(async () => {
+  const module = await import("@/components/settings/tts/tts-sounds-tab")
+  return { default: module.TtsSoundsTab }
+})
+const TtsSpeechTab = React.lazy(async () => {
+  const module = await import("@/components/settings/tts/tts-speech-tab")
+  return { default: module.TtsSpeechTab }
+})
+const TtsVoicesTab = React.lazy(async () => {
+  const module = await import("@/components/settings/tts/tts-voices-tab")
+  return { default: module.TtsVoicesTab }
+})
+
 const DeveloperTab = IS_DEV
   ? React.lazy(async () => {
       const module = await import("@/components/settings/developer-tab")
       return { default: module.DeveloperTab }
     })
   : null
+
+function SettingsTabFallback() {
+  return (
+    <div className="flex min-h-40 items-center justify-center p-6">
+      <Spinner
+        className="size-5 text-muted-foreground"
+        aria-label="Loading settings"
+      />
+    </div>
+  )
+}
 
 export type { SettingsCategory }
 
@@ -346,24 +398,24 @@ export function SettingsDialog({
                 key={activeCategory}
                 className="mx-auto w-full max-w-4xl animate-in duration-150 fade-in-0 slide-in-from-bottom-1 motion-reduce:animate-none"
               >
-                {activeCategory === "appearance" && <AppearanceTab />}
-                {activeCategory === "chat" && <ChatTab />}
-                {activeCategory === "users" && <UsersTab />}
-                {activeCategory === "player" && <PlayerTab />}
-                {activeCategory === "highlights" && <HighlightsTab />}
-                {activeCategory === "data" && <DataManagementTab />}
-                {activeCategory === "tts-speech" && <TtsSpeechTab />}
-                {activeCategory === "tts-voices" && <TtsVoicesTab />}
-                {activeCategory === "tts-sounds" && <TtsSoundsTab />}
-                {activeCategory === "tts-commands" && <TtsCommandsTab />}
-                {activeCategory === "changelog" && <ChangelogTab />}
-                {activeCategory === "help" && <HelpTab />}
-                {activeCategory === "about" && <AboutTab />}
-                {IS_DEV && activeCategory === "developer" && DeveloperTab ? (
-                  <React.Suspense fallback={null}>
+                <React.Suspense fallback={<SettingsTabFallback />}>
+                  {activeCategory === "appearance" && <AppearanceTab />}
+                  {activeCategory === "chat" && <ChatTab />}
+                  {activeCategory === "users" && <UsersTab />}
+                  {activeCategory === "player" && <PlayerTab />}
+                  {activeCategory === "highlights" && <HighlightsTab />}
+                  {activeCategory === "data" && <DataManagementTab />}
+                  {activeCategory === "tts-speech" && <TtsSpeechTab />}
+                  {activeCategory === "tts-voices" && <TtsVoicesTab />}
+                  {activeCategory === "tts-sounds" && <TtsSoundsTab />}
+                  {activeCategory === "tts-commands" && <TtsCommandsTab />}
+                  {activeCategory === "changelog" && <ChangelogTab />}
+                  {activeCategory === "help" && <HelpTab />}
+                  {activeCategory === "about" && <AboutTab />}
+                  {IS_DEV && activeCategory === "developer" && DeveloperTab ? (
                     <DeveloperTab />
-                  </React.Suspense>
-                ) : null}
+                  ) : null}
+                </React.Suspense>
               </div>
             </div>
           </div>

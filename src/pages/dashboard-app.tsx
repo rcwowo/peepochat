@@ -19,24 +19,42 @@ import { HotkeyRegistryProvider } from "@/lib/hotkeys/hotkey-registry"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { AppHeader } from "@/components/shell/app-header"
 import { ChannelSidebar } from "@/components/sidebar/channel-sidebar"
-import { AddChannelDialog } from "@/components/sidebar/add-channel-dialog"
-import { CommandPalette } from "@/components/shell/command-palette"
-import { OnboardingDialog } from "@/components/onboarding/onboarding-dialog"
-import { ChatvoiceImportDialog } from "@/components/chatvoice/chatvoice-import-dialog"
+import { Spinner } from "@/components/ui/spinner"
 import {
   captureChatvoiceImportLink,
   clearChatvoiceImportPending,
 } from "@/lib/chatvoice/chatvoice-link"
-import {
-  SettingsDialog,
-  type SettingsCategory,
-} from "@/components/settings/settings-dialog"
+import type { SettingsCategory } from "@/components/settings/settings-categories"
 import { shouldPreventSettingsDismiss } from "@/lib/settings/settings-portaled-layers"
 import { ChatPage } from "@/pages/chat-page"
-import { PlayerPage } from "@/pages/player-page"
 import { TtsSidebar } from "@/components/tts/tts-sidebar"
 import { TtsProvider } from "@/lib/tts/tts-provider"
 import { cn } from "@/lib/utils"
+
+const AddChannelDialog = React.lazy(async () => {
+  const module = await import("@/components/sidebar/add-channel-dialog")
+  return { default: module.AddChannelDialog }
+})
+const CommandPalette = React.lazy(async () => {
+  const module = await import("@/components/shell/command-palette")
+  return { default: module.CommandPalette }
+})
+const OnboardingDialog = React.lazy(async () => {
+  const module = await import("@/components/onboarding/onboarding-dialog")
+  return { default: module.OnboardingDialog }
+})
+const ChatvoiceImportDialog = React.lazy(async () => {
+  const module = await import("@/components/chatvoice/chatvoice-import-dialog")
+  return { default: module.ChatvoiceImportDialog }
+})
+const SettingsDialog = React.lazy(async () => {
+  const module = await import("@/components/settings/settings-dialog")
+  return { default: module.SettingsDialog }
+})
+const PlayerPage = React.lazy(async () => {
+  const module = await import("@/pages/player-page")
+  return { default: module.PlayerPage }
+})
 
 function DashboardLayout() {
   const { ready, needsOnboarding, completeOnboarding } = usePeepochatSettings()
@@ -44,12 +62,16 @@ function DashboardLayout() {
   const { channelSidebarVisible, toggleChannelSidebar } =
     useChannelSidebarVisibility()
   const [settingsOpen, setSettingsOpen] = React.useState(false)
+  const [settingsMounted, setSettingsMounted] = React.useState(false)
   const [settingsInitialCategory, setSettingsInitialCategory] = React.useState<
     SettingsCategory | undefined
   >(undefined)
   const [addChannelOpen, setAddChannelOpen] = React.useState(false)
+  const [addChannelMounted, setAddChannelMounted] = React.useState(false)
   const [notificationsOpen, setNotificationsOpen] = React.useState(false)
   const [commandPaletteOpen, setCommandPaletteOpen] = React.useState(false)
+  const [commandPaletteMounted, setCommandPaletteMounted] =
+    React.useState(false)
   const [chatvoiceImportPending, setChatvoiceImportPending] = React.useState(
     captureChatvoiceImportLink
   )
@@ -61,6 +83,7 @@ function DashboardLayout() {
   const openSettings = React.useCallback(() => {
     setSettingsInitialCategory(undefined)
     setNotificationsOpen(false)
+    setSettingsMounted(true)
     setSettingsOpen(true)
   }, [])
   const toggleSettings = React.useCallback(() => {
@@ -71,9 +94,11 @@ function DashboardLayout() {
     openSettings()
   }, [openSettings, settingsOpen])
   const openAddChannel = React.useCallback(() => {
+    setAddChannelMounted(true)
     setAddChannelOpen(true)
   }, [])
   const toggleAddChannel = React.useCallback(() => {
+    setAddChannelMounted(true)
     setAddChannelOpen((open) => !open)
   }, [])
   const handleNotificationsOpenChange = React.useCallback((open: boolean) => {
@@ -86,12 +111,14 @@ function DashboardLayout() {
     handleNotificationsOpenChange(!notificationsOpen)
   }, [handleNotificationsOpenChange, notificationsOpen])
   const toggleCommandPalette = React.useCallback(() => {
+    setCommandPaletteMounted(true)
     setCommandPaletteOpen((open) => !open)
   }, [])
   const openSettingsCategory = React.useCallback(
     (category?: SettingsCategory) => {
       setSettingsInitialCategory(category)
       setNotificationsOpen(false)
+      setSettingsMounted(true)
       setSettingsOpen(true)
     },
     []
@@ -125,6 +152,7 @@ function DashboardLayout() {
           onClick: () => {
             setSettingsInitialCategory("changelog")
             setNotificationsOpen(false)
+            setSettingsMounted(true)
             setSettingsOpen(true)
             markVersionSeen()
           },
@@ -141,15 +169,26 @@ function DashboardLayout() {
   if (needsOnboarding) {
     return (
       <div className="min-h-svh bg-background">
-        <OnboardingDialog
-          open
-          chatvoiceImport={chatvoiceImportPending}
-          onChatvoiceImportHandled={handleChatvoiceImportHandled}
-          onComplete={() => {
-            initLastSeenVersion()
-            completeOnboarding()
-          }}
-        />
+        <React.Suspense
+          fallback={
+            <div className="flex min-h-svh items-center justify-center bg-background">
+              <Spinner
+                className="size-5 text-muted-foreground"
+                aria-label="Loading onboarding"
+              />
+            </div>
+          }
+        >
+          <OnboardingDialog
+            open
+            chatvoiceImport={chatvoiceImportPending}
+            onChatvoiceImportHandled={handleChatvoiceImportHandled}
+            onComplete={() => {
+              initLastSeenVersion()
+              completeOnboarding()
+            }}
+          />
+        </React.Suspense>
       </div>
     )
   }
@@ -196,7 +235,18 @@ function DashboardLayout() {
               aria-hidden={!playerViewActive}
               inert={!playerViewActive}
             >
-              <PlayerPage />
+              <React.Suspense
+                fallback={
+                  <div className="flex flex-1 items-center justify-center bg-background">
+                    <Spinner
+                      className="size-5 text-muted-foreground"
+                      aria-label="Loading player"
+                    />
+                  </div>
+                }
+              >
+                <PlayerPage />
+              </React.Suspense>
             </div>
           ) : null}
         </SidebarInset>
@@ -216,30 +266,46 @@ function DashboardLayout() {
           }}
         />
       )}
-      <SettingsDialog
-        open={settingsOpen}
-        onOpenChange={setSettingsOpen}
-        initialCategory={settingsInitialCategory}
-      />
-      <AddChannelDialog
-        open={addChannelOpen}
-        onOpenChange={setAddChannelOpen}
-      />
-      <ChatvoiceImportDialog
-        open={chatvoiceImportPending}
-        onOpenChange={(open) => {
-          if (!open) handleChatvoiceImportHandled()
-        }}
-      />
-      <CommandPalette
-        open={commandPaletteOpen}
-        onOpenChange={setCommandPaletteOpen}
-        channelSidebarVisible={channelSidebarVisible}
-        onToggleChannelSidebar={toggleChannelSidebar}
-        onOpenSettings={openSettingsCategory}
-        onOpenAddChannel={openAddChannel}
-        onOpenNotifications={openNotifications}
-      />
+      {settingsMounted ? (
+        <React.Suspense fallback={null}>
+          <SettingsDialog
+            open={settingsOpen}
+            onOpenChange={setSettingsOpen}
+            initialCategory={settingsInitialCategory}
+          />
+        </React.Suspense>
+      ) : null}
+      {addChannelMounted ? (
+        <React.Suspense fallback={null}>
+          <AddChannelDialog
+            open={addChannelOpen}
+            onOpenChange={setAddChannelOpen}
+          />
+        </React.Suspense>
+      ) : null}
+      {chatvoiceImportPending ? (
+        <React.Suspense fallback={null}>
+          <ChatvoiceImportDialog
+            open={chatvoiceImportPending}
+            onOpenChange={(open) => {
+              if (!open) handleChatvoiceImportHandled()
+            }}
+          />
+        </React.Suspense>
+      ) : null}
+      {commandPaletteMounted ? (
+        <React.Suspense fallback={null}>
+          <CommandPalette
+            open={commandPaletteOpen}
+            onOpenChange={setCommandPaletteOpen}
+            channelSidebarVisible={channelSidebarVisible}
+            onToggleChannelSidebar={toggleChannelSidebar}
+            onOpenSettings={openSettingsCategory}
+            onOpenAddChannel={openAddChannel}
+            onOpenNotifications={openNotifications}
+          />
+        </React.Suspense>
+      ) : null}
     </SidebarProvider>
   )
 }

@@ -1,3 +1,6 @@
+import "@fontsource-variable/syne"
+import "@/components/landing/landing-animations.css"
+
 import * as React from "react"
 import {
   ArrowRightIcon,
