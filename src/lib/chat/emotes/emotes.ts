@@ -95,6 +95,7 @@ const roomProviderInflight = new Map<
   Map<ThirdPartyProviderId, Promise<ProviderLoadResult>>
 >()
 const roomSevenTvBindings = new Map<string, SevenTvRoomBinding>()
+const roomSevenTvSetRequestSeq = new Map<string, number>()
 const sevenTvEmoteSetRooms = new Map<string, Set<string>>()
 const sevenTvUserRooms = new Map<string, Set<string>>()
 const globalProviderCache = new Map<ThirdPartyProviderId, ProviderCacheEntry>()
@@ -131,12 +132,14 @@ export function clearThirdPartyEmoteCache(roomId?: string) {
   if (roomId) {
     roomProviderCache.delete(roomId)
     roomProviderInflight.delete(roomId)
+    roomSevenTvSetRequestSeq.delete(roomId)
     clearSevenTvRoomBinding(roomId)
     return
   }
 
   roomProviderCache.clear()
   roomProviderInflight.clear()
+  roomSevenTvSetRequestSeq.clear()
   clearAllSevenTvRoomBindings()
   globalProviderCache.clear()
   globalProviderInflight.clear()
@@ -244,9 +247,20 @@ export async function replaceSevenTvChannelEmotesFromSet(
 ): Promise<{ emotes: EmoteCatalogEntry[]; setName: string } | null> {
   if (!getRoomSevenTvEmotes(roomId)) return null
 
+  const requestSeq = (roomSevenTvSetRequestSeq.get(roomId) ?? 0) + 1
+  roomSevenTvSetRequestSeq.set(roomId, requestSeq)
+
   const response = await fetchJson<SevenTvEmoteSet>(
     `https://7tv.io/v3/emote-sets/${encodeURIComponent(emoteSetId)}`
   )
+
+  if (
+    roomSevenTvSetRequestSeq.get(roomId) !== requestSeq ||
+    !getRoomSevenTvEmotes(roomId)
+  ) {
+    return null
+  }
+
   const emotes = compactSevenTvEmotes(
     (response.emotes ?? []).map((emote) => mapSevenTvEmote(emote))
   )
@@ -920,15 +934,20 @@ function mergeEmotesFromCodeCatalog(
   }
 
   const existingByRange = new Map<string, number>()
+  const existingRanges: TextRange[] = []
   for (let index = 0; index < existing.length; index += 1) {
     const emote = existing[index]!
     existingByRange.set(`${emote.start}:${emote.end}`, index)
+    existingRanges.push({ start: emote.start, end: emote.end })
+    if (emote.overlays) {
+      for (const overlay of emote.overlays) {
+        existingByRange.set(`${overlay.start}:${overlay.end}`, index)
+        existingRanges.push({ start: overlay.start, end: overlay.end })
+      }
+    }
   }
 
-  let occupied = normalizeRanges([
-    ...existing.map((emote) => ({ start: emote.start, end: emote.end })),
-    ...reservedRanges,
-  ])
+  let occupied = normalizeRanges([...existingRanges, ...reservedRanges])
   let lastEmoteIndex: number | null = null
   let changed = false
 

@@ -219,14 +219,18 @@ export function usePeepochatConfig() {
         embeddedSounds,
         tts,
       } = parseBackupPayload(payload)
+      if (tts.assignments && tts.soundEffects) {
+        await replaceTtsData({
+          assignments: tts.assignments,
+          soundEffectAudio: tts.soundEffects,
+        })
+      } else if (tts.assignments) {
+        await replaceVoiceAssignments(tts.assignments)
+      } else if (tts.soundEffects) {
+        await restoreSoundEffectAudioBackups(tts.soundEffects)
+      }
       if (embeddedSounds.length > 0) {
         await restoreEmbeddedCustomSounds(embeddedSounds)
-      }
-      if (tts.assignments) {
-        await replaceVoiceAssignments(tts.assignments)
-      }
-      if (tts.soundEffects) {
-        await restoreSoundEffectAudioBackups(tts.soundEffects)
       }
       pendingSaveRef.current = null
       if (saveHandleRef.current !== null) {

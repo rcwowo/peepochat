@@ -227,29 +227,40 @@ export async function fetchTwitchUsersByLogin(
     return []
   }
 
-  const params = new URLSearchParams()
-  for (const login of normalized.slice(0, 100)) {
-    params.append("login", login)
+  const chunks: string[][] = []
+  for (let index = 0; index < normalized.length; index += 100) {
+    chunks.push(normalized.slice(index, index + 100))
   }
 
-  const response = await helixFetch(
-    `https://api.twitch.tv/helix/users?${params.toString()}`,
-    {
-      headers: helixHeaders(accessToken, clientId),
-    }
+  const chunkResults = await Promise.all(
+    chunks.map(async (chunk) => {
+      const params = new URLSearchParams()
+      for (const login of chunk) {
+        params.append("login", login)
+      }
+
+      const response = await helixFetch(
+        `https://api.twitch.tv/helix/users?${params.toString()}`,
+        {
+          headers: helixHeaders(accessToken, clientId),
+        }
+      )
+
+      if (!response.ok) {
+        throw new TwitchApiError(
+          "Could not load Twitch channels.",
+          response.status,
+          parseRetryAfterMs(response)
+        )
+      }
+
+      const payload = (await response.json()) as { data?: TwitchUserPayload[] }
+
+      return (payload.data ?? []).map(parseTwitchUser)
+    })
   )
 
-  if (!response.ok) {
-    throw new TwitchApiError(
-      "Could not load Twitch channels.",
-      response.status,
-      parseRetryAfterMs(response)
-    )
-  }
-
-  const payload = (await response.json()) as { data?: TwitchUserPayload[] }
-
-  return (payload.data ?? []).map(parseTwitchUser)
+  return chunkResults.flat()
 }
 
 type TwitchUserPayload = {

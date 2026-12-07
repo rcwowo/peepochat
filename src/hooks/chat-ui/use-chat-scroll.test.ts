@@ -3,6 +3,7 @@ import * as React from "react"
 import { createRoot } from "react-dom/client"
 
 import {
+  reconcilePausedTimeline,
   useChatScroll,
   type ChatScrollLayout,
 } from "@/hooks/chat-ui/use-chat-scroll"
@@ -344,5 +345,148 @@ describe("useChatScroll", () => {
       })
       container.remove()
     }
+  })
+
+  test("reflects deletions and removals in paused scrollback without appending new messages", () => {
+    let rafId = 1
+    const rafQueue = new Map<number, FrameRequestCallback>()
+    window.requestAnimationFrame = (cb) => {
+      const id = rafId++
+      rafQueue.set(id, cb)
+      return id
+    }
+    window.cancelAnimationFrame = (id) => {
+      rafQueue.delete(id)
+    }
+
+    const flushRaf = () => {
+      const entries = [...rafQueue.entries()]
+      rafQueue.clear()
+      for (const [, cb] of entries) {
+        cb(performance.now())
+      }
+    }
+
+    let latestState: ReturnType<typeof useChatScroll> | null = null
+    let attachedEl: HTMLDivElement | null = null
+
+    function Probe({ timeline }: { timeline: TwitchTimelineItem[] }) {
+      const scroll = useChatScroll({
+        timeline,
+        channelLogin: "alpha",
+        layout: BASE_LAYOUT,
+      })
+      latestState = scroll
+
+      return React.createElement("div", {
+        ref: (node: HTMLDivElement | null) => {
+          if (node && node !== attachedEl) {
+            Object.defineProperty(node, "clientHeight", {
+              configurable: true,
+              value: 400,
+            })
+            Object.defineProperty(node, "clientWidth", {
+              configurable: true,
+              value: 320,
+            })
+            Object.defineProperty(node, "scrollHeight", {
+              configurable: true,
+              value: 2000,
+            })
+            node.scrollTop = 1600
+            attachedEl = node
+          }
+          scroll.chatContainerRef.current = node
+        },
+        onScroll: scroll.handleChatScroll,
+      })
+    }
+
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root = createRoot(container)
+
+    const renderWith = (timeline: TwitchTimelineItem[]) => {
+      React.act(() => {
+        root.render(React.createElement(Probe, { timeline }))
+      })
+    }
+
+    try {
+      const m1 = makeMessage("m1", "first")
+      const m2 = makeMessage("m2", "second")
+      const m3 = makeMessage("m3", "third")
+      renderWith([m1, m2, m3])
+
+      for (let i = 0; i < 6; i += 1) {
+        flushRaf()
+      }
+
+      attachedEl!.scrollTop = 900
+      React.act(() => {
+        latestState!.handleChatScroll({
+          currentTarget: attachedEl!,
+        } as unknown as React.UIEvent<HTMLDivElement>)
+      })
+      expect(latestState!.isScrollPaused).toBe(true)
+      expect(latestState!.displayedTimeline.map((e) => e.message.id)).toEqual([
+        "m1",
+        "m2",
+        "m3",
+      ])
+
+      const m2Deleted: TwitchTimelineItem =
+        m2.kind === "chat"
+          ? {
+              ...m2,
+              message: {
+                ...m2.message,
+                deletedAt: "2026-01-01T00:01:00.000Z",
+              },
+            }
+          : m2
+      const m4 = makeMessage("m4", "new live")
+      renderWith([m1, m2Deleted, m3, m4])
+
+      expect(latestState!.displayedTimeline.map((e) => e.message.id)).toEqual([
+        "m1",
+        "m2",
+        "m3",
+      ])
+      expect(
+        latestState!.displayedTimeline[1]?.kind === "chat"
+          ? latestState!.displayedTimeline[1].message.deletedAt
+          : null
+      ).toBe("2026-01-01T00:01:00.000Z")
+
+      renderWith([m1, m3, m4])
+      expect(latestState!.displayedTimeline.map((e) => e.message.id)).toEqual([
+        "m1",
+        "m3",
+      ])
+    } finally {
+      React.act(() => {
+        root.unmount()
+      })
+      container.remove()
+    }
+  })
+})
+
+describe("reconcilePausedTimeline", () => {
+  test("preserves cap-evicted front entries while dropping removed entries", () => {
+    const m1 = makeMessage("m1")
+    const m2 = makeMessage("m2")
+    const m3 = makeMessage("m3")
+    const m4 = makeMessage("m4")
+
+    const paused = [m1, m2, m3]
+    expect(reconcilePausedTimeline(paused, [m2, m3, m4])).toBe(paused)
+
+    expect(
+      reconcilePausedTimeline(paused, [m2, m3]).map((e) => e.message.id)
+    ).toEqual(["m2", "m3"])
+
+    expect(reconcilePausedTimeline(paused, [])).toEqual([])
   })
 })

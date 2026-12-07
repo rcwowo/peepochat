@@ -215,13 +215,9 @@ describe("sound effect audio", () => {
       size: 1,
     })
 
-    await restoreSoundEffectAudioBackups([
-      ...backups,
-      { id: "corrupt", fileName: "x.wav", mimeType: "audio/wav", data: "%%%" },
-    ])
+    await restoreSoundEffectAudioBackups(backups)
 
     expect(await getSoundEffectAudio("stale")).toBeUndefined()
-    expect(await getSoundEffectAudio("corrupt")).toBeUndefined()
 
     const restored = await getSoundEffectAudio("big")
     expect(restored).toMatchObject({
@@ -232,6 +228,28 @@ describe("sound effect audio", () => {
     })
     expect(restored?.blob.type).toBe("audio/ogg")
     expect(await blobBytes(restored!.blob)).toEqual(bytes)
+  })
+
+  test("restoreSoundEffectAudioBackups rejects corrupt base64 and keeps existing sounds", async () => {
+    await putSoundEffectAudio({
+      id: "existing",
+      blob: audioBlob([7, 8]),
+      fileName: "existing.wav",
+      mimeType: "audio/wav",
+      size: 2,
+    })
+
+    await expect(
+      restoreSoundEffectAudioBackups([
+        { id: "ok", fileName: "ok.wav", mimeType: "audio/wav", data: "AQI=" },
+        { id: "corrupt", fileName: "x.wav", mimeType: "audio/wav", data: "%%%" },
+      ])
+    ).rejects.toThrow(/x\.wav/)
+
+    const kept = await getSoundEffectAudio("existing")
+    expect(kept).toBeDefined()
+    expect(await blobBytes(kept!.blob)).toEqual([7, 8])
+    expect(await getSoundEffectAudio("ok")).toBeUndefined()
   })
 })
 
@@ -292,5 +310,28 @@ describe("replaceTtsData", () => {
     ).toEqual(["old"])
     expect(await getSoundEffectAudio("old-sound")).toBeDefined()
     expect(await getSoundEffectAudio("new-sound")).toBeUndefined()
+  })
+
+  test("rejects corrupt audio backups before touching assignments or sounds", async () => {
+    await seed()
+
+    await expect(
+      replaceTtsData({
+        assignments: [assignment("new")],
+        soundEffectAudio: [
+          {
+            id: "broken",
+            fileName: "broken.wav",
+            mimeType: "audio/wav",
+            data: "%%%",
+          },
+        ],
+      })
+    ).rejects.toThrow(/broken\.wav/)
+
+    expect(
+      (await getAllVoiceAssignments()).map((entry) => entry.userName)
+    ).toEqual(["old"])
+    expect(await getSoundEffectAudio("old-sound")).toBeDefined()
   })
 })

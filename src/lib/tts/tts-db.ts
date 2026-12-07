@@ -331,35 +331,32 @@ export async function listSoundEffectAudioBackups(
 function decodeSoundEffectAudioBackups(
   backups: TtsSoundEffectAudioBackup[]
 ): TtsSoundEffectAudioRecord[] {
-  return backups.flatMap((entry) => {
+  return backups.map((entry) => {
     let blob: Blob
     try {
       blob = base64ToBlob(entry.data, entry.mimeType)
     } catch {
-      return []
+      const label = entry.fileName?.trim() || entry.id
+      throw new Error(`Could not decode sound effect audio backup "${label}".`)
     }
-    return [
-      {
-        id: entry.id,
-        blob,
-        fileName: entry.fileName,
-        mimeType: entry.mimeType,
-        size: blob.size,
-      } satisfies TtsSoundEffectAudioRecord,
-    ]
+    return {
+      id: entry.id,
+      blob,
+      fileName: entry.fileName,
+      mimeType: entry.mimeType,
+      size: blob.size,
+    } satisfies TtsSoundEffectAudioRecord
   })
 }
 
-export function restoreSoundEffectAudioBackups(
+export async function restoreSoundEffectAudioBackups(
   backups: TtsSoundEffectAudioBackup[]
 ): Promise<void> {
-  return replaceStore(
-    SOUND_EFFECTS_STORE,
-    decodeSoundEffectAudioBackups(backups)
-  )
+  const audioRecords = decodeSoundEffectAudioBackups(backups)
+  await replaceStore(SOUND_EFFECTS_STORE, audioRecords)
 }
 
-export function replaceTtsData({
+export async function replaceTtsData({
   assignments,
   soundEffectAudio,
 }: {
@@ -367,38 +364,34 @@ export function replaceTtsData({
   soundEffectAudio: TtsSoundEffectAudioBackup[]
 }): Promise<void> {
   const audioRecords = decodeSoundEffectAudioBackups(soundEffectAudio)
+  const database = await openTtsDatabase()
 
-  return openTtsDatabase().then(
-    (database) =>
-      new Promise<void>((resolve, reject) => {
-        const transaction = database.transaction(
-          [ASSIGNMENTS_STORE, SOUND_EFFECTS_STORE],
-          "readwrite"
-        )
+  return new Promise<void>((resolve, reject) => {
+    const transaction = database.transaction(
+      [ASSIGNMENTS_STORE, SOUND_EFFECTS_STORE],
+      "readwrite"
+    )
 
-        transaction.oncomplete = () => resolve()
-        transaction.onerror = () =>
-          reject(transaction.error ?? new Error("TTS store error"))
-        transaction.onabort = () =>
-          reject(
-            transaction.error ?? new Error("TTS store transaction aborted")
-          )
+    transaction.oncomplete = () => resolve()
+    transaction.onerror = () =>
+      reject(transaction.error ?? new Error("TTS store error"))
+    transaction.onabort = () =>
+      reject(transaction.error ?? new Error("TTS store transaction aborted"))
 
-        try {
-          const assignmentStore = transaction.objectStore(ASSIGNMENTS_STORE)
-          const soundStore = transaction.objectStore(SOUND_EFFECTS_STORE)
-          assignmentStore.clear()
-          soundStore.clear()
-          for (const assignment of assignments) {
-            assignmentStore.put(assignment)
-          }
-          for (const record of audioRecords) {
-            soundStore.put(record)
-          }
-        } catch (error) {
-          transaction.abort()
-          reject(error)
-        }
-      })
-  )
+    try {
+      const assignmentStore = transaction.objectStore(ASSIGNMENTS_STORE)
+      const soundStore = transaction.objectStore(SOUND_EFFECTS_STORE)
+      assignmentStore.clear()
+      soundStore.clear()
+      for (const assignment of assignments) {
+        assignmentStore.put(assignment)
+      }
+      for (const record of audioRecords) {
+        soundStore.put(record)
+      }
+    } catch (error) {
+      transaction.abort()
+      reject(error)
+    }
+  })
 }

@@ -74,6 +74,81 @@ function remeasureMountedItems(
   }
 }
 
+export function reconcilePausedTimeline<T extends TwitchTimelineItem>(
+  paused: T[],
+  live: T[]
+): T[] {
+  if (paused.length === 0) {
+    return paused
+  }
+
+  const liveById = new Map<string, T>()
+  let liveHasChat = false
+  for (const entry of live) {
+    liveById.set(entry.message.id, entry)
+    if (entry.kind === "chat" || entry.kind === "suspicious") {
+      liveHasChat = true
+    }
+  }
+
+  let firstOverlapPausedIndex = -1
+  let pausedHasChat = false
+  const pausedIds = new Set<string>()
+  for (let index = 0; index < paused.length; index += 1) {
+    const entry = paused[index]!
+    const id = entry.message.id
+    pausedIds.add(id)
+    if (entry.kind === "chat" || entry.kind === "suspicious") {
+      pausedHasChat = true
+    }
+    if (firstOverlapPausedIndex === -1 && liveById.has(id)) {
+      firstOverlapPausedIndex = index
+    }
+  }
+
+  if (firstOverlapPausedIndex === -1) {
+    if (live.length < paused.length || (!liveHasChat && pausedHasChat)) {
+      return []
+    }
+    return paused
+  }
+
+  let lastOverlapLiveIndex = -1
+  for (let index = live.length - 1; index >= 0; index -= 1) {
+    if (pausedIds.has(live[index]!.message.id)) {
+      lastOverlapLiveIndex = index
+      break
+    }
+  }
+  const newTailCount =
+    lastOverlapLiveIndex === -1 ? live.length : live.length - 1 - lastOverlapLiveIndex
+  const dropMissingPrefix = newTailCount === 0 || live.length < paused.length
+
+  let changed = false
+  const next: T[] = []
+
+  for (let index = 0; index < paused.length; index += 1) {
+    const entry = paused[index]!
+    const liveEntry = liveById.get(entry.message.id)
+    if (liveEntry !== undefined) {
+      if (liveEntry !== entry) {
+        changed = true
+      }
+      next.push(liveEntry)
+      continue
+    }
+
+    if (index > firstOverlapPausedIndex || dropMissingPrefix) {
+      changed = true
+      continue
+    }
+
+    next.push(entry)
+  }
+
+  return changed ? next : paused
+}
+
 export function useChatScroll<T extends TwitchTimelineItem>({
   timeline,
   channelLogin,
@@ -160,11 +235,27 @@ export function useChatScroll<T extends TwitchTimelineItem>({
     listPaddingStartRef.current = listPaddingStart
   }, [listPaddingStart])
 
-  const displayedTimeline =
+  const reconciledPausedTimeline =
     isScrollPaused &&
     pausedTimeline !== null &&
     pausedForChannel === channelLogin
-      ? pausedTimeline
+      ? reconcilePausedTimeline(pausedTimeline, timeline)
+      : pausedTimeline
+
+  if (
+    isScrollPaused &&
+    pausedTimeline !== null &&
+    pausedForChannel === channelLogin &&
+    reconciledPausedTimeline !== pausedTimeline
+  ) {
+    setPausedTimeline(reconciledPausedTimeline)
+  }
+
+  const displayedTimeline =
+    isScrollPaused &&
+    reconciledPausedTimeline !== null &&
+    pausedForChannel === channelLogin
+      ? reconciledPausedTimeline
       : timeline
   const hasDisplayedTimeline = displayedTimeline.length > 0
   const displayedTimelineRef = React.useRef(displayedTimeline)

@@ -17,6 +17,7 @@ import {
   fetchTwitchModeratorStatus,
   fetchTwitchUser,
   fetchTwitchUsersById,
+  fetchTwitchUsersByLogin,
   fetchUserChatEmotes,
   revokeTwitchToken,
   validateTwitchToken,
@@ -276,6 +277,57 @@ describe("fetchTwitchUsersById", () => {
     )
     expect(
       (await caught(fetchTwitchUsersById(ids, TOKEN, CLIENT))).status
+    ).toBe(503)
+  })
+})
+
+describe("fetchTwitchUsersByLogin", () => {
+  test("normalizes, dedupes logins and splits requests into chunks of 100", async () => {
+    const logins = Array.from({ length: 150 }, (_, index) => `user${index}`)
+    const respondWithRequestedUsers = async (input: RequestInfo | URL) => {
+      const requested = new URL(String(input)).searchParams.getAll("login")
+      return jsonResponse({
+        data: requested.map((login, index) => ({
+          id: `${login}-${index}`,
+          login,
+          display_name: login.toUpperCase(),
+        })),
+      })
+    }
+    const fetchMock = spyOn(globalThis, "fetch").mockImplementation(
+      respondWithRequestedUsers as typeof fetch
+    )
+
+    const users = await fetchTwitchUsersByLogin(
+      [...logins, " #USER0 ", "", "  "],
+      TOKEN,
+      CLIENT
+    )
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(call(fetchMock, 0).url.searchParams.getAll("login")).toHaveLength(100)
+    expect(call(fetchMock, 1).url.searchParams.getAll("login")).toHaveLength(50)
+    expect(users.map((user) => user.login)).toEqual(logins)
+  })
+
+  test("skips the request entirely for empty input", async () => {
+    const fetchMock = mockFetch()
+    expect(await fetchTwitchUsersByLogin([" ", "#", ""], TOKEN, CLIENT)).toEqual(
+      []
+    )
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  test("fails if any chunk fails", async () => {
+    const logins = Array.from({ length: 101 }, (_, index) => `user${index}`)
+    mockFetch(
+      jsonResponse({ data: [] }),
+      jsonResponse({}, 503),
+      jsonResponse({}, 503),
+      jsonResponse({}, 503)
+    )
+    expect(
+      (await caught(fetchTwitchUsersByLogin(logins, TOKEN, CLIENT))).status
     ).toBe(503)
   })
 })
