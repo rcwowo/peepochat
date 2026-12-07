@@ -3,6 +3,7 @@ import * as React from "react"
 import { createRoot } from "react-dom/client"
 
 import {
+  pruneVirtualizerItemSizeCache,
   reconcilePausedTimeline,
   useChatScroll,
   type ChatScrollLayout,
@@ -488,5 +489,25 @@ describe("reconcilePausedTimeline", () => {
     ).toEqual(["m2", "m3"])
 
     expect(reconcilePausedTimeline(paused, [])).toEqual([])
+  })
+})
+
+describe("pruneVirtualizerItemSizeCache", () => {
+  test("skips pruning within slack and prunes evicted ids while preserving live and paused ids", () => {
+    const cache = new Map<string | number, number>([
+      ["old-1", 30],
+      ["old-2", 32],
+      ["paused-1", 40],
+      ["live-1", 28],
+      ["live-2", 28],
+    ])
+    const live = [makeMessage("live-1"), makeMessage("live-2")]
+    const paused = [makeMessage("paused-1")]
+
+    expect(pruneVirtualizerItemSizeCache(cache, live, paused, 10)).toBe(0)
+    expect(cache.size).toBe(5)
+
+    expect(pruneVirtualizerItemSizeCache(cache, live, paused, 1)).toBe(2)
+    expect([...cache.keys()]).toEqual(["paused-1", "live-1", "live-2"])
   })
 })

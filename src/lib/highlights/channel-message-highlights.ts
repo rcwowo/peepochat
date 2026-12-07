@@ -103,6 +103,14 @@ export function removeChannelMessageHighlight(
   notifyChannel(normalized)
 }
 
+export function clearChannelMessageHighlights(login: string) {
+  const normalized = normalizeChannelLogin(login)
+  if (!store.byChannel.delete(normalized)) {
+    return
+  }
+  notifyChannel(normalized)
+}
+
 export function useChannelMessageHighlights(
   channelLogin: string
 ): ReadonlyMap<string, ChannelMessageHighlight> {

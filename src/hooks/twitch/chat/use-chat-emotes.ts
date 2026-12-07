@@ -6,6 +6,7 @@ import { useLazyRef } from "@/hooks/use-lazy-ref"
 import { devFetchLogger } from "@/lib/dev-logger"
 import {
   clearBroadcasterProfileCache,
+  clearBroadcasterProfileForRoom,
   clearChannelTwitchEmoteCache,
   clearRoomEmoteBundleCache,
   clearTwitchEmoteSessionCache,
@@ -739,6 +740,11 @@ export function useChatEmotes({
 
       for (const roomId of roomIds) {
         clearRoomEmoteRetry(roomId)
+        clearThirdPartyEmoteCache(roomId)
+        clearChannelTwitchEmoteCache(roomId)
+        clearRoomEmoteBundleCache(roomId)
+        clearCheermoteCache(roomId)
+        clearBroadcasterProfileForRoom(roomId)
         emoteCatalogsRef.current.delete(roomId)
         composerCatalogsRef.current.delete(roomId)
         cheermoteCatalogsRef.current.delete(roomId)

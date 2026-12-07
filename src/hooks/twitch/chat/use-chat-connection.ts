@@ -20,6 +20,10 @@ import {
   mergeChatModes,
 } from "@/lib/chat/room/modes"
 import { retainDevRuntime } from "@/lib/dev/retain-runtime"
+import { clearChannelInformationCache } from "@/hooks/twitch/player/use-channel-information"
+import { clearChannelMessageHighlights } from "@/lib/highlights/channel-message-highlights"
+import { clearIvrCache } from "@/lib/ivr/ivr-api"
+import { clearBroadcasterProfileForRoom } from "@/lib/twitch/channel/broadcaster-profiles"
 import { devChatLogger } from "@/lib/dev-logger"
 import {
   buildSyncChannelsKey,
@@ -769,6 +773,10 @@ export function useChatConnection({
         if (roomId) {
           roomIds.push(roomId)
         }
+        clearBroadcasterProfileForRoom(roomId, login)
+        clearChannelMessageHighlights(login)
+        clearChannelInformationCache(login)
+        clearIvrCache(login)
       }
 
       clearHistoryForLogins(removedLogins)

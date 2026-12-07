@@ -44,6 +44,32 @@ export function clearBroadcasterProfileCache() {
   pendingIds.clear()
 }
 
+export function clearBroadcasterProfileForRoom(
+  roomId?: string | null,
+  login?: string | null
+) {
+  const normalizedId = roomId?.trim() ?? ""
+  const normalizedLogin = login ? normalizeLogin(login) : ""
+
+  if (normalizedId) {
+    const existing = byId.get(normalizedId)
+    byId.delete(normalizedId)
+    pendingIds.delete(normalizedId)
+    if (existing) {
+      byLogin.delete(existing.login.toLowerCase())
+    }
+  }
+
+  if (normalizedLogin) {
+    const existing = byLogin.get(normalizedLogin)
+    byLogin.delete(normalizedLogin)
+    pendingLogins.delete(normalizedLogin)
+    if (existing) {
+      byId.delete(existing.id)
+    }
+  }
+}
+
 function rememberUser(user: TwitchUser) {
   byId.set(user.id, user)
   byLogin.set(user.login.toLowerCase(), user)

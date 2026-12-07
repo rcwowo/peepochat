@@ -4,6 +4,7 @@ import { renderToString } from "react-dom/server"
 
 import {
   addChannelMessageHighlight,
+  clearChannelMessageHighlights,
   removeChannelMessageHighlight,
   useChannelMessageHighlights,
   type ChannelMessageHighlight,
@@ -101,5 +102,15 @@ describe("channel message highlights", () => {
     expect(second).not.toBe(first)
     expect(first.size).toBe(1)
     expect(second.size).toBe(2)
+  })
+
+  test("clears all highlights for a removed channel without affecting others", () => {
+    addChannelMessageHighlight("clear-a", highlight("1"))
+    addChannelMessageHighlight("clear-b", highlight("2"))
+
+    clearChannelMessageHighlights("#CLEAR-A")
+
+    expect(readHighlights("clear-a").size).toBe(0)
+    expect(readHighlights("clear-b").size).toBe(1)
   })
 })

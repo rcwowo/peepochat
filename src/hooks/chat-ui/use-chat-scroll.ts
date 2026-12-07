@@ -17,6 +17,38 @@ const STICK_TO_END_PX = 1
 const LIST_EDGE_PADDING_PX = 4
 const USER_SCROLL_INTENT_PX = 2
 const RESIZE_SCROLL_GUARD_MS = 400
+const ITEM_SIZE_CACHE_PRUNE_SLACK = 128
+
+export function pruneVirtualizerItemSizeCache(
+  cache: Map<string | number, number>,
+  live: TwitchTimelineItem[],
+  paused: TwitchTimelineItem[] | null,
+  slack = ITEM_SIZE_CACHE_PRUNE_SLACK
+): number {
+  const baseline = Math.max(live.length, paused?.length ?? 0)
+  if (cache.size <= baseline + slack) {
+    return 0
+  }
+
+  const activeKeys = new Set<string | number>()
+  for (const entry of live) {
+    activeKeys.add(entry.message.id)
+  }
+  if (paused) {
+    for (const entry of paused) {
+      activeKeys.add(entry.message.id)
+    }
+  }
+
+  let pruned = 0
+  for (const key of cache.keys()) {
+    if (!activeKeys.has(key)) {
+      cache.delete(key)
+      pruned += 1
+    }
+  }
+  return pruned
+}
 
 export type ChatScrollLayout = Omit<
   ChatListLayout,
@@ -1017,6 +1049,18 @@ export function useChatScroll<T extends TwitchTimelineItem>({
       observer.disconnect()
     }
   }, [hasDisplayedTimeline])
+
+  React.useEffect(() => {
+    virtualizer.itemSizeCache.clear()
+  }, [channelLogin, virtualizer])
+
+  React.useEffect(() => {
+    pruneVirtualizerItemSizeCache(
+      virtualizer.itemSizeCache,
+      timelineRef.current,
+      isScrollPausedRef.current ? displayedTimelineRef.current : null
+    )
+  }, [timelineScrollKey, virtualizer])
 
   return {
     chatContainerRef,

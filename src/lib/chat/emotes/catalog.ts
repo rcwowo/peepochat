@@ -27,7 +27,10 @@ export {
   clearChannelTwitchEmoteCache,
   clearTwitchEmoteSessionCache,
 } from "@/lib/twitch/emotes/session"
-export { clearBroadcasterProfileCache } from "@/lib/twitch/channel/broadcaster-profiles"
+export {
+  clearBroadcasterProfileCache,
+  clearBroadcasterProfileForRoom,
+} from "@/lib/twitch/channel/broadcaster-profiles"
 import { sortPickerEmotes } from "@/lib/chat/emotes/picker-layout"
 import { EMOTE_PLATFORM_META } from "@/lib/chat/emotes/platform-meta"
 import {
