@@ -6,11 +6,13 @@ import {
   parseIrcPrivmsg,
 } from "@/lib/twitch/chat/chat"
 import {
+  appendLiveTimelineWithIndex,
   appendTimelineWithinLimit,
   applyDeletedBehaviorToTimeline,
   buildSyncChannelsKey,
   captureDisconnectTimelineAnchor,
   createEmptyRoom,
+  createRoomTimelineIndex,
   getTimelineMessageIds,
   mergeReconnectGapTimeline,
   notifyChatMessageDeleted,
@@ -580,5 +582,58 @@ describe("mergeReconnectGapTimeline", () => {
     })
 
     expect(ids(merged.timeline)).toEqual(["l2", "g1", "g2"])
+  })
+})
+
+describe("appendLiveTimelineWithIndex", () => {
+  test("dedupes across batches, promotes historical rows, evicts at limit, and heals on external mutation", () => {
+    const index = createRoomTimelineIndex()
+    let timeline = [
+      chat("h1", "a", { isHistorical: true }),
+      chat("h2", "a", { isHistorical: true }),
+      chat("l1", "b"),
+    ]
+
+    const first = appendLiveTimelineWithIndex(
+      timeline,
+      [chat("l1", "b"), chat("l2", "b"), chat("l2", "b")],
+      4,
+      index
+    )
+    timeline = first.timeline
+    expect(ids(timeline)).toEqual(["h1", "h2", "l1", "l2"])
+    expect(first.addedCount).toBe(1)
+    expect(first.skippedIds).toEqual(["l1", "l2"])
+
+    const promoted = appendLiveTimelineWithIndex(
+      timeline,
+      [chat("h2", "a"), chat("l3", "c")],
+      4,
+      index
+    )
+    timeline = promoted.timeline
+    expect(ids(timeline)).toEqual(["l1", "l2", "h2", "l3"])
+    expect(promoted.promotedIds).toEqual(["h2"])
+    expect(timeline.some((entry) => entry.isHistorical)).toBe(false)
+
+    const afterEvict = appendLiveTimelineWithIndex(
+      timeline,
+      [chat("h1", "a")],
+      4,
+      index
+    )
+    timeline = afterEvict.timeline
+    expect(ids(timeline)).toEqual(["l2", "h2", "l3", "h1"])
+
+    const externallyReplaced = timeline.filter(
+      (entry) => entry.message.id !== "h2"
+    )
+    const healed = appendLiveTimelineWithIndex(
+      externallyReplaced,
+      [chat("h2", "a")],
+      4,
+      index
+    )
+    expect(ids(healed.timeline)).toEqual(["l2", "l3", "h1", "h2"])
   })
 })

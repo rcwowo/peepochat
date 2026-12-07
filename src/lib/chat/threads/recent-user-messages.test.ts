@@ -3,6 +3,8 @@ import { describe, expect, test } from "bun:test"
 import {
   createRecentUserMessageBucketCache,
   getRecentUserMessageBuckets,
+  getRecentUserMessagesFromTimeline,
+  getRecentUserMessagesFromTimelines,
   updateMergedRecentUserMessageBuckets,
   updateRecentUserMessageBuckets,
   type RecentUserMessageBucketCache,
@@ -327,5 +329,33 @@ describe("updateMergedRecentUserMessageBuckets", () => {
     expect([...caches.keys()]).toEqual(["one"])
     expect(caches.get("one")).toBe(oneCache!)
     expect(ids(merged, "login:alice")).toEqual(["a1", "a3"])
+  })
+})
+
+describe("getRecentUserMessagesFromTimeline", () => {
+  test("returns the latest non-deleted messages in chronological order matching by id or login", () => {
+    const timeline = [
+      chat("1", "Alice", { userId: "u1" }),
+      chat("2", "bob", { userId: "u2" }),
+      chat("3", "alice", { userId: "u1", deletedAt: "2026-01-01T00:00:00Z" }),
+      chat("4", "alice", { userId: "u1" }),
+      chat("5", "alice", { userId: "u1" }),
+    ]
+
+    expect(
+      getRecentUserMessagesFromTimeline(
+        timeline,
+        { userId: "u1", userName: "alice" },
+        2
+      ).map((m) => m.id)
+    ).toEqual(["4", "5"])
+
+    expect(
+      getRecentUserMessagesFromTimelines(
+        [timeline, [chat("6", "ALICE", { userId: "u1" })]],
+        { userId: null, userName: "alice" },
+        2
+      ).map((m) => m.id)
+    ).toEqual(["4", "5", "6"])
   })
 })

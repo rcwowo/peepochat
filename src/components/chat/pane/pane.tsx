@@ -69,10 +69,7 @@ import {
   usePeepochatSidebarHighlights,
 } from "@/lib/peepochat/peepochat-context"
 import { messageHasChatGifs } from "@/lib/twitch/chat/chat"
-import {
-  createRecentUserMessageBucketCache,
-  updateRecentUserMessageBuckets,
-} from "@/lib/chat/threads/recent-user-messages"
+import { getRecentUserMessagesFromTimeline } from "@/lib/chat/threads/recent-user-messages"
 import {
   updateStableRowStripes,
   type RowStripeCache,
@@ -252,9 +249,6 @@ function ChatPaneInner({
   const [rowStripeTimelineCache] = React.useState<
     RowStripeCache<TwitchTimelineItem>
   >(() => ({ timeline: null }))
-  const [recentMessagesCache] = React.useState(
-    createRecentUserMessageBucketCache
-  )
   const [liveInfoExpanded, setLiveInfoExpanded] = React.useState(false)
   const [chattersOpen, setChattersOpen] = React.useState(false)
   const [emotePickerOpen, setEmotePickerOpen] = React.useState(false)
@@ -452,23 +446,10 @@ function ChatPaneInner({
         : rowStripeCache,
     [displayedTimeline, isActive, rowStripeCache, rowStripeTimelineCache]
   )
-  const recentMessagesByUser = React.useMemo(() => {
-    if (!isActive) {
-      return recentMessagesCache.buckets
-    }
-    return updateRecentUserMessageBuckets(recentMessagesCache, visibleTimeline)
-  }, [isActive, recentMessagesCache, visibleTimeline])
-
   const getRecentMessagesForUser = React.useCallback(
-    (target: UserCardTarget) => {
-      if (target.userId) {
-        return recentMessagesByUser.get(`id:${target.userId}`) ?? []
-      }
-      return (
-        recentMessagesByUser.get(`login:${target.userName.toLowerCase()}`) ?? []
-      )
-    },
-    [recentMessagesByUser]
+    (target: UserCardTarget) =>
+      getRecentUserMessagesFromTimeline(visibleTimeline, target),
+    [visibleTimeline]
   )
 
   return (

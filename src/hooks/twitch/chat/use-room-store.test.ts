@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test"
 
-import { applyRoomUpdate } from "@/hooks/twitch/chat/use-room-store"
+import {
+  applyRoomUpdate,
+  haveRoomIdsChanged,
+} from "@/hooks/twitch/chat/use-room-store"
 import { createEmptyRoom } from "@/lib/twitch/chat/timeline"
 
 describe("applyRoomUpdate", () => {
@@ -32,5 +35,39 @@ describe("applyRoomUpdate", () => {
 
     expect(next.alpha.joined).toBe(false)
     expect(next.alpha.joining).toBe(false)
+  })
+})
+
+describe("haveRoomIdsChanged", () => {
+  test("returns false when only room timelines or flags change", () => {
+    const current = {
+      alpha: { ...createEmptyRoom("alpha"), roomId: "1" },
+      beta: { ...createEmptyRoom("beta"), roomId: "2" },
+    }
+    const next = {
+      ...current,
+      alpha: { ...current.alpha, joined: true },
+    }
+
+    expect(haveRoomIdsChanged(current, next)).toBe(false)
+  })
+
+  test("returns true when a room is added, removed, or changes roomId", () => {
+    const current = {
+      alpha: { ...createEmptyRoom("alpha"), roomId: "1" },
+    }
+
+    expect(
+      haveRoomIdsChanged(current, {
+        ...current,
+        beta: { ...createEmptyRoom("beta"), roomId: "2" },
+      })
+    ).toBe(true)
+    expect(haveRoomIdsChanged(current, {})).toBe(true)
+    expect(
+      haveRoomIdsChanged(current, {
+        alpha: { ...current.alpha, roomId: "99" },
+      })
+    ).toBe(true)
   })
 })

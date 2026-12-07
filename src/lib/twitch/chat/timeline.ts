@@ -274,6 +274,113 @@ export function getTimelineMessageIds(timeline: TwitchTimelineItem[]) {
   return ids
 }
 
+export type RoomTimelineIndex = {
+  timeline: TwitchTimelineItem[] | null
+  ids: Set<string>
+  historicalIds: Set<string>
+}
+
+export function createRoomTimelineIndex(): RoomTimelineIndex {
+  return {
+    timeline: null,
+    ids: new Set(),
+    historicalIds: new Set(),
+  }
+}
+
+function rebuildRoomTimelineIndex(
+  index: RoomTimelineIndex,
+  timeline: TwitchTimelineItem[]
+) {
+  index.ids.clear()
+  index.historicalIds.clear()
+  for (const entry of timeline) {
+    const id = entry.message.id
+    index.ids.add(id)
+    if (entry.isHistorical) {
+      index.historicalIds.add(id)
+    }
+  }
+  index.timeline = timeline
+}
+
+export function appendLiveTimelineWithIndex(
+  timeline: TwitchTimelineItem[],
+  liveItems: TwitchTimelineItem[],
+  limit: number,
+  index: RoomTimelineIndex
+): {
+  timeline: TwitchTimelineItem[]
+  addedCount: number
+  promotedIds: string[]
+  skippedIds: string[]
+} {
+  if (index.timeline !== timeline) {
+    rebuildRoomTimelineIndex(index, timeline)
+  }
+
+  const toAdd: TwitchTimelineItem[] = []
+  const promotedIds: string[] = []
+  const promotedSet = new Set<string>()
+  const skippedIds: string[] = []
+
+  for (const item of liveItems) {
+    const messageId = item.message.id
+    if (index.historicalIds.has(messageId)) {
+      index.historicalIds.delete(messageId)
+      promotedSet.add(messageId)
+      promotedIds.push(messageId)
+      toAdd.push(item)
+      continue
+    }
+
+    if (index.ids.has(messageId)) {
+      skippedIds.push(messageId)
+      continue
+    }
+
+    index.ids.add(messageId)
+    toAdd.push(item)
+  }
+
+  if (toAdd.length === 0) {
+    return {
+      timeline,
+      addedCount: 0,
+      promotedIds,
+      skippedIds,
+    }
+  }
+
+  const base =
+    promotedSet.size === 0
+      ? timeline
+      : timeline.filter(
+          (entry) => !(entry.isHistorical && promotedSet.has(entry.message.id))
+        )
+
+  const nextTimeline = appendTimelineWithinLimit(base, toAdd, limit)
+
+  if (toAdd.length >= limit) {
+    rebuildRoomTimelineIndex(index, nextTimeline)
+  } else {
+    const dropped = Math.max(0, base.length + toAdd.length - nextTimeline.length)
+    for (let i = 0; i < dropped; i += 1) {
+      const droppedId = base[i]!.message.id
+      index.ids.delete(droppedId)
+      index.historicalIds.delete(droppedId)
+    }
+    index.timeline = nextTimeline
+  }
+
+  return {
+    timeline: nextTimeline,
+    addedCount: toAdd.length,
+    promotedIds,
+    skippedIds,
+  }
+}
+
 export type DisconnectTimelineAnchor = {
   lastLiveMessageId: string | null
   lastLiveTimestampMs: number | null

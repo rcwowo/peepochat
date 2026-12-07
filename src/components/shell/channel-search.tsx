@@ -34,11 +34,11 @@ import { useWatchedChannel } from "@/hooks/player/use-watched-channel"
 import { createNicknameByLoginMap } from "@/lib/chat/nicknames"
 import { requestChatMessageJump } from "@/lib/chat/threads/message-jump"
 import { getChatPresentationStyle } from "@/lib/chat/presentation/presentation-style"
-import { mergeComposerEmoteCatalogs } from "@/lib/chat/emotes/catalog"
 import {
-  updateMergedRecentUserMessageBuckets,
-  type RecentUserMessageBucketCache,
-} from "@/lib/chat/threads/recent-user-messages"
+  createEmptyComposerCatalog,
+  mergeComposerEmoteCatalogs,
+} from "@/lib/chat/emotes/catalog"
+import { getRecentUserMessagesFromTimelines } from "@/lib/chat/threads/recent-user-messages"
 import type { UserCardTarget } from "@/lib/chat/user-card/user-card"
 import {
   CHAT_SEARCH_NEGATION_PREFIX,
@@ -575,7 +575,8 @@ export function ChannelSearch() {
   const tokenFilterText = token.text.startsWith(CHAT_SEARCH_NEGATION_PREFIX)
     ? token.text.slice(CHAT_SEARCH_NEGATION_PREFIX.length)
     : token.text
-  const needsUsernames = tokenFilterText.toLowerCase().startsWith("from:")
+  const needsUsernames =
+    open && tokenFilterText.toLowerCase().startsWith("from:")
   const usernames = React.useMemo(
     () =>
       needsUsernames
@@ -585,14 +586,16 @@ export function ChannelSearch() {
   )
   const suggestions = React.useMemo(
     () =>
-      getChatSearchSuggestions({
-        token,
-        query: remainder,
-        parsed,
-        channels: knownChannels,
-        usernames,
-      }),
-    [knownChannels, parsed, remainder, token, usernames]
+      open
+        ? getChatSearchSuggestions({
+            token,
+            query: remainder,
+            parsed,
+            channels: knownChannels,
+            usernames,
+          })
+        : [],
+    [knownChannels, open, parsed, remainder, token, usernames]
   )
 
   const [searchResultsCache] = React.useState(createChatSearchResultsCache)
@@ -658,36 +661,18 @@ export function ChannelSearch() {
     )
   const emoteCatalog = React.useMemo(
     () =>
-      mergeComposerEmoteCatalogs(
-        searchChannelLogins.map((login) => getComposerEmoteCatalog(login))
-      ),
-    [getComposerEmoteCatalog, searchChannelLogins]
-  )
-  const [recentBucketsCaches] = React.useState(
-    () => new Map<string, RecentUserMessageBucketCache>()
-  )
-  const recentMessagesByUser = React.useMemo(
-    () =>
-      updateMergedRecentUserMessageBuckets(
-        recentBucketsCaches,
-        searchChannelLogins.map((login, index) => ({
-          login,
-          timeline: timelines[index] ?? [],
-        }))
-      ),
-    [recentBucketsCaches, searchChannelLogins, timelines]
+      open
+        ? mergeComposerEmoteCatalogs(
+            searchChannelLogins.map((login) => getComposerEmoteCatalog(login))
+          )
+        : createEmptyComposerCatalog(),
+    [getComposerEmoteCatalog, open, searchChannelLogins]
   )
 
   const getRecentMessages = React.useCallback(
-    (target: UserCardTarget) => {
-      if (target.userId) {
-        return recentMessagesByUser.get(`id:${target.userId}`) ?? []
-      }
-      return (
-        recentMessagesByUser.get(`login:${target.userName.toLowerCase()}`) ?? []
-      )
-    },
-    [recentMessagesByUser]
+    (target: UserCardTarget) =>
+      getRecentUserMessagesFromTimelines(timelines, target),
+    [timelines]
   )
 
   const cssFontFamily = useChatFontFamily(config.chat.fontFamily)

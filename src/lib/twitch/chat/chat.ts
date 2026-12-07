@@ -842,6 +842,25 @@ export class TwitchChatClient {
     const tagged = raw.startsWith("@") ? splitTaggedLine(raw) : null
     const rest = tagged?.rest ?? raw
 
+    if (isIrcPrivmsgLine(rest)) {
+      if (ircLogging) {
+        devChatLogger.debug("irc:kind", "privmsg")
+      }
+      const message = tagged ? parsePrivmsg(tagged) : null
+      if (message) {
+        if (
+          this.mode === "read" &&
+          !this.isChannelDesired(normalizeChannelLogin(message.channel))
+        ) {
+          return
+        }
+        this.emit({ type: "message", message })
+      } else {
+        devChatLogger.warn("irc:parse-failed", "PRIVMSG", raw)
+      }
+      return
+    }
+
     if (isIrcPongLine(rest)) {
       if (ircLogging) {
         devChatLogger.debug("irc:kind", "pong")
@@ -925,25 +944,6 @@ export class TwitchChatClient {
         }
       } else {
         devChatLogger.warn("irc:parse-failed", "USERSTATE", raw)
-      }
-      return
-    }
-
-    if (isIrcPrivmsgLine(rest)) {
-      if (ircLogging) {
-        devChatLogger.debug("irc:kind", "privmsg")
-      }
-      const message = tagged ? parsePrivmsg(tagged) : null
-      if (message) {
-        if (
-          this.mode === "read" &&
-          !this.isChannelDesired(normalizeChannelLogin(message.channel))
-        ) {
-          return
-        }
-        this.emit({ type: "message", message })
-      } else {
-        devChatLogger.warn("irc:parse-failed", "PRIVMSG", raw)
       }
       return
     }

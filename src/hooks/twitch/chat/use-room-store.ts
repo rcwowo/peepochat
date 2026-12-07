@@ -64,6 +64,36 @@ export function computeRoomIdsKey(
     .join("|")
 }
 
+export function haveRoomIdsChanged(
+  current: Record<string, TwitchChatRoomState>,
+  next: Record<string, TwitchChatRoomState>
+): boolean {
+  let currentCount = 0
+  for (const login in current) {
+    currentCount += 1
+    const nextRoom = next[login]
+    if (!nextRoom) {
+      return true
+    }
+    const currentRoom = current[login]
+    if (
+      currentRoom !== nextRoom &&
+      (currentRoom?.roomId?.trim() ?? "") !== (nextRoom.roomId?.trim() ?? "")
+    ) {
+      return true
+    }
+  }
+
+  let nextCount = 0
+  for (const login in next) {
+    if (login) {
+      nextCount += 1
+    }
+  }
+
+  return currentCount !== nextCount
+}
+
 export function useRoomStore() {
   const roomsRef = useRetainedRef(
     "twitch-rooms",
@@ -143,11 +173,13 @@ export function useRoomStore() {
       roomsRef.current = next
       scheduleRoomSubscriberNotifications()
 
-      const nextRoomIdsKey = computeRoomIdsKey(next)
-      if (nextRoomIdsKey !== roomIdsKeyRef.current) {
-        roomIdsKeyRef.current = nextRoomIdsKey
-        for (const listener of roomIdListenersRef.current!) {
-          listener()
+      if (haveRoomIdsChanged(current, next)) {
+        const nextRoomIdsKey = computeRoomIdsKey(next)
+        if (nextRoomIdsKey !== roomIdsKeyRef.current) {
+          roomIdsKeyRef.current = nextRoomIdsKey
+          for (const listener of roomIdListenersRef.current!) {
+            listener()
+          }
         }
       }
     },

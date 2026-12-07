@@ -947,7 +947,8 @@ function mergeEmotesFromCodeCatalog(
     }
   }
 
-  let occupied = normalizeRanges([...existingRanges, ...reservedRanges])
+  const occupied = normalizeRanges([...existingRanges, ...reservedRanges])
+  let occupiedIndex = 0
   let lastEmoteIndex: number | null = null
   let changed = false
 
@@ -967,7 +968,16 @@ function mergeEmotesFromCodeCatalog(
       continue
     }
 
-    if (hasOverlap(occupied, start, end)) {
+    while (
+      occupiedIndex < occupied.length &&
+      occupied[occupiedIndex]!.end < start
+    ) {
+      occupiedIndex += 1
+    }
+    if (
+      occupiedIndex < occupied.length &&
+      occupied[occupiedIndex]!.start <= end
+    ) {
       lastEmoteIndex = null
       continue
     }
@@ -991,7 +1001,6 @@ function mergeEmotesFromCodeCatalog(
         ...(target.overlays ?? []),
         catalogEntryToEmote(entry, start, end),
       ]
-      occupied = normalizeRanges([...occupied, { start, end }])
       changed = true
       continue
     }
@@ -999,7 +1008,6 @@ function mergeEmotesFromCodeCatalog(
     ensureCopy()
     result.push(catalogEntryToEmote(entry, start, end))
     existingByRange.set(`${start}:${end}`, result.length - 1)
-    occupied = normalizeRanges([...occupied, { start, end }])
     lastEmoteIndex = result.length - 1
     changed = true
   }
@@ -1024,10 +1032,6 @@ function catalogEntryToEmote(
     start,
     end,
   }
-}
-
-function hasOverlap(ranges: TextRange[], start: number, end: number) {
-  return ranges.some((range) => start <= range.end && end >= range.start)
 }
 
 function normalizeRanges(ranges: TextRange[]): TextRange[] {
