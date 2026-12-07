@@ -3,10 +3,13 @@ import {
   createTwitchEventSubSubscription,
   deleteTwitchEventSubSubscription,
 } from "@/lib/twitch/auth/api"
+import { computeReconnectDelayMs } from "@/lib/net/reconnect-backoff"
 
 const EVENTSUB_WS_URL = "wss://eventsub.wss.twitch.tv/ws"
 const RECONNECT_MIN_MS = 1_000
 const RECONNECT_MAX_MS = 60_000
+const STABLE_CONNECTION_MS = 10_000
+const MIN_IMMEDIATE_RECONNECT_GAP_MS = 1_000
 const SEEN_MESSAGE_IDS_LIMIT = 500
 const SUBSCRIBE_TIMEOUT_MS = 10_000
 const CREATE_CONCURRENCY = 3
@@ -21,10 +24,13 @@ export const MAX_EVENTSUB_SESSION_SUBSCRIPTIONS = 290
 export type TwitchEventSubClientOptions = {
   maxSubscriptions?: number
   welcomeTimeoutMs?: number
+  stableConnectionMs?: number
   retryMinMs?: number
   retryMaxMs?: number
   reconnectMinMs?: number
   reconnectMaxMs?: number
+  random?: () => number
+  now?: () => number
   createSubscription?: typeof createTwitchEventSubSubscription
   deleteSubscription?: typeof deleteTwitchEventSubSubscription
 }
@@ -167,10 +173,13 @@ function desiredSignature(
 export class TwitchEventSubClient {
   private readonly maxSubscriptions: number
   private readonly welcomeTimeoutMs: number
+  private readonly stableConnectionMs: number
   private readonly retryMinMs: number
   private readonly retryMaxMs: number
   private readonly reconnectMinMs: number
   private readonly reconnectMaxMs: number
+  private readonly random: () => number
+  private readonly now: () => number
   private readonly createSubscriptionFn: typeof createTwitchEventSubSubscription
   private readonly deleteSubscriptionFn: typeof deleteTwitchEventSubSubscription
   private auth: TwitchEventSubAuth | null = null
@@ -184,9 +193,11 @@ export class TwitchEventSubClient {
   private lastMessageAt = 0
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null
   private welcomeTimer: ReturnType<typeof setTimeout> | null = null
+  private stableConnectionTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private retryTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectAttempt = 0
+  private lastImmediateReconnectAt = 0
   private transientRetryAttempt = 0
   private shouldReconnect = false
   private connectGeneration = 0
@@ -204,10 +215,13 @@ export class TwitchEventSubClient {
     this.maxSubscriptions =
       options.maxSubscriptions ?? MAX_EVENTSUB_SESSION_SUBSCRIPTIONS
     this.welcomeTimeoutMs = options.welcomeTimeoutMs ?? SUBSCRIBE_TIMEOUT_MS
+    this.stableConnectionMs = options.stableConnectionMs ?? STABLE_CONNECTION_MS
     this.retryMinMs = options.retryMinMs ?? TRANSIENT_RETRY_MIN_MS
     this.retryMaxMs = options.retryMaxMs ?? TRANSIENT_RETRY_MAX_MS
     this.reconnectMinMs = options.reconnectMinMs ?? RECONNECT_MIN_MS
     this.reconnectMaxMs = options.reconnectMaxMs ?? RECONNECT_MAX_MS
+    this.random = options.random ?? Math.random
+    this.now = options.now ?? (() => Date.now())
     this.createSubscriptionFn =
       options.createSubscription ?? createTwitchEventSubSubscription
     this.deleteSubscriptionFn =
@@ -325,10 +339,13 @@ export class TwitchEventSubClient {
     this.connectGeneration += 1
     this.syncGeneration += 1
     this.syncQueued = false
+    this.reconnectAttempt = 0
+    this.lastImmediateReconnectAt = 0
     this.transientRetryAttempt = 0
     this.clearReconnectTimer()
     this.clearRetryTimer()
     this.clearWelcomeTimer()
+    this.clearStableConnectionTimer()
     this.clearKeepaliveTimer()
     this.sessionId = null
     this.closeSocket(this.migratingFromSocket)
@@ -337,6 +354,29 @@ export class TwitchEventSubClient {
     this.socket = null
     this.active.clear()
     this.permissionDeniedKeys.clear()
+  }
+
+  reconnectIfNeeded() {
+    if (!this.shouldReconnect || !this.auth || this.desired.size === 0) {
+      return
+    }
+    if (
+      this.socket &&
+      (this.socket.readyState === WebSocket.OPEN ||
+        this.socket.readyState === WebSocket.CONNECTING)
+    ) {
+      return
+    }
+    const now = this.now()
+    if (
+      this.lastImmediateReconnectAt > 0 &&
+      now - this.lastImmediateReconnectAt < MIN_IMMEDIATE_RECONNECT_GAP_MS
+    ) {
+      return
+    }
+    this.lastImmediateReconnectAt = now
+    this.clearReconnectTimer()
+    this.openSocket(EVENTSUB_WS_URL)
   }
 
   private needsSubscriptionSync(): boolean {
@@ -398,6 +438,7 @@ export class TwitchEventSubClient {
 
     if (!options?.isReconnectMigration) {
       this.clearRetryTimer()
+      this.clearStableConnectionTimer()
       this.transientRetryAttempt = 0
       this.closeSocket(this.migratingFromSocket)
       this.migratingFromSocket = null
@@ -410,15 +451,14 @@ export class TwitchEventSubClient {
     const generation = ++this.connectGeneration
     const socket = new WebSocket(url)
     this.socket = socket
-    this.lastMessageAt = Date.now()
+    this.lastMessageAt = this.now()
     this.armWelcomeTimeout(socket, generation)
 
     socket.onopen = () => {
       if (!this.isLiveSocket(socket, generation)) {
         return
       }
-      this.reconnectAttempt = 0
-      this.lastMessageAt = Date.now()
+      this.lastMessageAt = this.now()
       if (generation === this.connectGeneration && this.socket === socket) {
         this.armWelcomeTimeout(socket, generation)
       }
@@ -444,6 +484,7 @@ export class TwitchEventSubClient {
         this.socket = null
       }
       this.clearWelcomeTimer()
+      this.clearStableConnectionTimer()
       this.clearKeepaliveTimer()
       this.clearRetryTimer()
       this.transientRetryAttempt = 0
@@ -536,6 +577,7 @@ export class TwitchEventSubClient {
 
     this.sessionId = sessionId
     this.armKeepaliveWatch()
+    this.armStableConnectionReset()
 
     if (this.migratingFromSocket) {
       this.closeSocket(this.migratingFromSocket)
@@ -558,6 +600,7 @@ export class TwitchEventSubClient {
       this.connectGeneration += 1
       this.syncGeneration += 1
       this.clearWelcomeTimer()
+      this.clearStableConnectionTimer()
       this.clearKeepaliveTimer()
       this.clearRetryTimer()
       this.transientRetryAttempt = 0
@@ -967,15 +1010,39 @@ export class TwitchEventSubClient {
     }
     if (this.reconnectTimer) return
 
-    const delay = Math.min(
-      this.reconnectMaxMs,
-      this.reconnectMinMs * 2 ** this.reconnectAttempt
-    )
+    const delay = computeReconnectDelayMs({
+      attempt: this.reconnectAttempt,
+      minMs: this.reconnectMinMs,
+      maxMs: this.reconnectMaxMs,
+      random: this.random,
+    })
     this.reconnectAttempt += 1
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null
       this.openSocket(EVENTSUB_WS_URL)
     }, delay)
+  }
+
+  private armStableConnectionReset() {
+    this.clearStableConnectionTimer()
+    if (this.stableConnectionMs <= 0) {
+      this.reconnectAttempt = 0
+      return
+    }
+    const generation = this.connectGeneration
+    this.stableConnectionTimer = setTimeout(() => {
+      this.stableConnectionTimer = null
+      if (generation === this.connectGeneration && this.sessionId !== null) {
+        this.reconnectAttempt = 0
+      }
+    }, this.stableConnectionMs)
+  }
+
+  private clearStableConnectionTimer() {
+    if (this.stableConnectionTimer) {
+      clearTimeout(this.stableConnectionTimer)
+      this.stableConnectionTimer = null
+    }
   }
 
   private rememberMessageId(messageId: string) {

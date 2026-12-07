@@ -1105,15 +1105,18 @@ export function useTwitchEventSub({
     const interval = window.setInterval(() => {
       void refreshVisibleSharedChatSessions()
     }, SHARED_CHAT_POLL_INTERVAL_MS)
-    const onVisibilityChange = () => {
+    const onResume = () => {
       if (!document.hidden) {
+        getTwitchEventSubClient().reconnectIfNeeded()
         void refreshVisibleSharedChatSessions()
       }
     }
-    document.addEventListener("visibilitychange", onVisibilityChange)
+    window.addEventListener("online", onResume)
+    document.addEventListener("visibilitychange", onResume)
     return () => {
       window.clearInterval(interval)
-      document.removeEventListener("visibilitychange", onVisibilityChange)
+      window.removeEventListener("online", onResume)
+      document.removeEventListener("visibilitychange", onResume)
     }
   }, [refreshVisibleSharedChatSessions])
 

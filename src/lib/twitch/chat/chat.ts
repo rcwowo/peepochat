@@ -9,6 +9,7 @@ import {
   isIrcNoticeLine,
   isIrcPongLine,
   isIrcPrivmsgLine,
+  isIrcReconnectLine,
   isIrcRoomStateLine,
   isIrcUsernoticeLine,
   isIrcUserStateLine,
@@ -23,6 +24,7 @@ import {
   DEFAULT_JOIN_BUCKET_WINDOW_MS,
   IrcJoinQueue,
 } from "@/lib/twitch/chat/join-queue"
+import { computeReconnectDelayMs } from "@/lib/net/reconnect-backoff"
 import { normalizeChannelLogin } from "@/lib/twitch/channel/channel"
 import { buildTwitchEmoteCdnUrl } from "@/lib/twitch/auth/api"
 import { codePointRangeToUtf16Indices } from "@/lib/twitch/emotes/positions"
@@ -282,8 +284,15 @@ const TWITCH_WS_URL = "wss://irc-ws.chat.twitch.tv:443"
 const ANONYMOUS_NICK = `justinfan${Math.floor(10000 + Math.random() * 90000)}`
 const HEARTBEAT_INTERVAL_MS = 5_000
 const HEARTBEAT_PONG_TIMEOUT_MS = 4_000
+const HEARTBEAT_HIDDEN_INTERVAL_MS = 20_000
+const HEARTBEAT_HIDDEN_PONG_TIMEOUT_MS = 10_000
+const HEARTBEAT_THROTTLE_GRACE_MS = 2_000
+const HANDSHAKE_TIMEOUT_MS = 10_000
+const STABLE_CONNECTION_MS = 10_000
 const RECONNECT_DELAY_MS = 1_000
 const RECONNECT_MAX_MS = 60_000
+const PROMPT_RECONNECT_MAX_JITTER_MS = 250
+const MIN_IMMEDIATE_RECONNECT_GAP_MS = 1_000
 const JOIN_ACK_TIMEOUT_MS = 7_500
 const JOIN_MAX_RETRIES = 1
 
@@ -297,7 +306,15 @@ export type TwitchChatClientOptions = {
   joinBucketWindowMs?: number
   joinAckTimeoutMs?: number
   joinMaxRetries?: number
+  handshakeTimeoutMs?: number
+  stableConnectionMs?: number
+  reconnectDelayMs?: number
+  reconnectMaxMs?: number
+  heartbeatIntervalMs?: number
+  heartbeatPongTimeoutMs?: number
   now?: () => number
+  random?: () => number
+  isHidden?: () => boolean
 }
 
 export type TwitchChatClientMode = "read" | "send"
@@ -313,11 +330,27 @@ export class TwitchChatClient {
   private readonly joinQueue: IrcJoinQueue
   private readonly joinAckTimeoutMs: number
   private readonly joinMaxRetries: number
+  private readonly handshakeTimeoutMs: number
+  private readonly stableConnectionMs: number
+  private readonly reconnectDelayMs: number
+  private readonly reconnectMaxMs: number
+  private readonly heartbeatIntervalMs: number
+  private readonly heartbeatPongTimeoutMs: number
+  private readonly now: () => number
+  private readonly random: () => number
+  private readonly isHiddenFn: () => boolean
   private connectOptions: TwitchChatConnectOptions = {}
   private handler: TwitchChatEventHandler
-  private heartbeatTimer: ReturnType<typeof setInterval> | null = null
+  private heartbeatTimer: ReturnType<typeof setTimeout> | null = null
   private heartbeatPongTimer: ReturnType<typeof setTimeout> | null = null
+  private heartbeatPingSentAt = 0
+  private heartbeatPongExpectedMs = HEARTBEAT_PONG_TIMEOUT_MS
+  private heartbeatRetryPending = false
+  private handshakeTimer: ReturnType<typeof setTimeout> | null = null
+  private stableConnectionTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private promptReconnectPending = false
+  private lastImmediateReconnectAt = 0
   private intentionalClose = false
   private sessionOpen = false
   private authFailed = false
@@ -335,10 +368,25 @@ export class TwitchChatClient {
     this.mode = mode
     this.joinAckTimeoutMs = options.joinAckTimeoutMs ?? JOIN_ACK_TIMEOUT_MS
     this.joinMaxRetries = options.joinMaxRetries ?? JOIN_MAX_RETRIES
+    this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS
+    this.stableConnectionMs = options.stableConnectionMs ?? STABLE_CONNECTION_MS
+    this.reconnectDelayMs = options.reconnectDelayMs ?? RECONNECT_DELAY_MS
+    this.reconnectMaxMs = options.reconnectMaxMs ?? RECONNECT_MAX_MS
+    this.heartbeatIntervalMs =
+      options.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS
+    this.heartbeatPongTimeoutMs =
+      options.heartbeatPongTimeoutMs ?? HEARTBEAT_PONG_TIMEOUT_MS
+    this.now = options.now ?? (() => Date.now())
+    this.random = options.random ?? Math.random
+    this.isHiddenFn =
+      options.isHidden ??
+      (() =>
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden")
     this.joinQueue = new IrcJoinQueue({
       capacity: options.joinBucketCapacity ?? DEFAULT_JOIN_BUCKET_CAPACITY,
       windowMs: options.joinBucketWindowMs ?? DEFAULT_JOIN_BUCKET_WINDOW_MS,
-      now: options.now,
+      now: this.now,
       onDispatch: (channel) => {
         this.dispatchJoin(channel)
       },
@@ -455,6 +503,9 @@ export class TwitchChatClient {
     }
     this.clearTimers()
     this.clearJoinState({ resetTokens: true })
+    this.reconnectAttempt = 0
+    this.promptReconnectPending = false
+    this.lastImmediateReconnectAt = 0
     if (this.ws) {
       this.ws.close()
       this.ws = null
@@ -557,10 +608,17 @@ export class TwitchChatClient {
   }
 
   private openWebSocket(options: TwitchChatConnectOptions) {
+    this.clearReconnectTimer()
+    this.clearHandshakeTimer()
+    this.clearStableConnectionTimer()
     const ws = new WebSocket(TWITCH_WS_URL)
     this.ws = ws
+    this.armHandshakeTimeout(ws)
 
     ws.addEventListener("open", () => {
+      if (ws !== this.ws) {
+        return
+      }
       const token = options.accessToken?.trim()
       const nick = options.nick?.trim().toLowerCase()
       const pass = token ? `oauth:${token}` : "oauth:anonymous"
@@ -569,9 +627,13 @@ export class TwitchChatClient {
       ws.send("CAP REQ :twitch.tv/tags twitch.tv/commands")
       ws.send(`PASS ${pass}`)
       ws.send(`NICK ${resolvedNick}`)
+      this.armHandshakeTimeout(ws)
     })
 
     ws.addEventListener("message", (event) => {
+      if (ws !== this.ws) {
+        return
+      }
       const raw = event.data as string
       for (const line of raw.split("\r\n")) {
         if (line.length > 0) {
@@ -585,6 +647,7 @@ export class TwitchChatClient {
         return
       }
 
+      this.ws = null
       this.clearTimers()
       this.clearJoinState()
       this.welcomeReceived = false
@@ -602,12 +665,15 @@ export class TwitchChatClient {
         this.statusProbeChannels.clear()
       }
 
+      const prompt = this.promptReconnectPending
+      this.promptReconnectPending = false
+
       if (!this.intentionalClose && this.sessionOpen) {
         this.emit({
           type: "disconnected",
           reason: event.reason || "Connection lost",
         })
-        this.scheduleReconnect()
+        this.scheduleReconnect({ prompt })
       } else {
         this.emit({ type: "disconnected", reason: null })
       }
@@ -620,6 +686,42 @@ export class TwitchChatClient {
 
       this.emit({ type: "error", text: "WebSocket error" })
     })
+  }
+
+  reconnectIfNeeded() {
+    if (!this.sessionOpen || this.intentionalClose || this.authFailed) {
+      return
+    }
+    if (this.mode === "read" && this.desiredChannels.size === 0) {
+      return
+    }
+
+    if (this.ws && this.ws.readyState <= WebSocket.OPEN) {
+      if (this.ws.readyState === WebSocket.OPEN && this.welcomeReceived) {
+        this.scheduleNextHeartbeat()
+      }
+      return
+    }
+
+    const now = this.now()
+    if (
+      this.lastImmediateReconnectAt > 0 &&
+      now - this.lastImmediateReconnectAt < MIN_IMMEDIATE_RECONNECT_GAP_MS
+    ) {
+      return
+    }
+
+    this.lastImmediateReconnectAt = now
+    this.clearReconnectTimer()
+    this.welcomeReceived = false
+    if (this.mode === "read") {
+      this.joinedChannels.clear()
+    }
+    if (this.mode === "send") {
+      this.openSendSession(this.connectOptions)
+      return
+    }
+    this.open(this.connectOptions)
   }
 
   /**
@@ -874,13 +976,22 @@ export class TwitchChatClient {
       if (ircLogging) {
         devChatLogger.debug("irc:kind", "welcome")
       }
+      this.clearHandshakeTimer()
       this.welcomeReceived = true
-      this.reconnectAttempt = 0
+      this.armStableConnectionReset()
       this.startHeartbeat()
       this.emit({ type: "connected" })
       if (this.mode === "read") {
         this.syncJoins()
       }
+      return
+    }
+
+    if (isIrcReconnectLine(rest)) {
+      if (ircLogging) {
+        devChatLogger.debug("irc:kind", "reconnect")
+      }
+      this.handleServerReconnect()
       return
     }
 
@@ -1045,14 +1156,31 @@ export class TwitchChatClient {
   private startHeartbeat() {
     this.stopHeartbeat()
     this.sendHeartbeatPing()
-    this.heartbeatTimer = setInterval(() => {
+    this.scheduleNextHeartbeat()
+  }
+
+  private scheduleNextHeartbeat() {
+    if (this.heartbeatTimer) {
+      clearTimeout(this.heartbeatTimer)
+      this.heartbeatTimer = null
+    }
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.welcomeReceived) {
+      return
+    }
+
+    const intervalMs = this.isHiddenFn()
+      ? Math.max(this.heartbeatIntervalMs, HEARTBEAT_HIDDEN_INTERVAL_MS)
+      : this.heartbeatIntervalMs
+    this.heartbeatTimer = setTimeout(() => {
+      this.heartbeatTimer = null
       this.sendHeartbeatPing()
-    }, HEARTBEAT_INTERVAL_MS)
+      this.scheduleNextHeartbeat()
+    }, intervalMs)
   }
 
   private stopHeartbeat() {
     if (this.heartbeatTimer) {
-      clearInterval(this.heartbeatTimer)
+      clearTimeout(this.heartbeatTimer)
       this.heartbeatTimer = null
     }
     this.clearHeartbeatPongTimer()
@@ -1063,6 +1191,7 @@ export class TwitchChatClient {
       clearTimeout(this.heartbeatPongTimer)
       this.heartbeatPongTimer = null
     }
+    this.heartbeatRetryPending = false
   }
 
   private sendHeartbeatPing() {
@@ -1074,9 +1203,31 @@ export class TwitchChatClient {
       return
     }
 
+    const timeoutMs = this.isHiddenFn()
+      ? Math.max(this.heartbeatPongTimeoutMs, HEARTBEAT_HIDDEN_PONG_TIMEOUT_MS)
+      : this.heartbeatPongTimeoutMs
+
+    this.heartbeatPingSentAt = this.now()
+    this.heartbeatPongExpectedMs = timeoutMs
     this.ws.send("PING :tmi.twitch.tv")
     this.heartbeatPongTimer = setTimeout(() => {
       this.heartbeatPongTimer = null
+      const elapsed = this.now() - this.heartbeatPingSentAt
+      const timerDelayed =
+        elapsed > this.heartbeatPongExpectedMs + HEARTBEAT_THROTTLE_GRACE_MS
+
+      if (
+        !this.heartbeatRetryPending &&
+        (this.isHiddenFn() || timerDelayed) &&
+        this.ws &&
+        this.ws.readyState === WebSocket.OPEN
+      ) {
+        this.heartbeatRetryPending = true
+        this.sendHeartbeatPing()
+        return
+      }
+
+      this.heartbeatRetryPending = false
       this.emit({
         type: "connection-lost",
         reason: "No PONG from Twitch",
@@ -1086,7 +1237,73 @@ export class TwitchChatClient {
         text: "No PONG from Twitch - reconnecting",
       })
       this.ws?.close()
-    }, HEARTBEAT_PONG_TIMEOUT_MS)
+    }, timeoutMs)
+  }
+
+  private armHandshakeTimeout(ws: WebSocket) {
+    this.clearHandshakeTimer()
+    this.handshakeTimer = setTimeout(() => {
+      this.handshakeTimer = null
+      if (ws !== this.ws || this.welcomeReceived || this.intentionalClose) {
+        return
+      }
+      this.emit({
+        type: "connection-lost",
+        reason: "Twitch IRC handshake timed out",
+      })
+      this.emit({
+        type: "error",
+        text: "Twitch IRC handshake timed out - reconnecting",
+      })
+      ws.close(4000, "Handshake timeout")
+    }, this.handshakeTimeoutMs)
+  }
+
+  private clearHandshakeTimer() {
+    if (this.handshakeTimer) {
+      clearTimeout(this.handshakeTimer)
+      this.handshakeTimer = null
+    }
+  }
+
+  private armStableConnectionReset() {
+    this.clearStableConnectionTimer()
+    if (this.stableConnectionMs <= 0) {
+      this.reconnectAttempt = 0
+      return
+    }
+    this.stableConnectionTimer = setTimeout(() => {
+      this.stableConnectionTimer = null
+      if (this.welcomeReceived && this.ws?.readyState === WebSocket.OPEN) {
+        this.reconnectAttempt = 0
+      }
+    }, this.stableConnectionMs)
+  }
+
+  private clearStableConnectionTimer() {
+    if (this.stableConnectionTimer) {
+      clearTimeout(this.stableConnectionTimer)
+      this.stableConnectionTimer = null
+    }
+  }
+
+  private handleServerReconnect() {
+    if (!this.sessionOpen || this.intentionalClose) {
+      return
+    }
+
+    this.reconnectAttempt = 0
+    this.promptReconnectPending = true
+    this.emit({ type: "log", text: "Twitch requested reconnect" })
+    this.emit({ type: "connection-lost", reason: "Twitch requested reconnect" })
+
+    if (this.ws && this.ws.readyState < WebSocket.CLOSING) {
+      this.ws.close(4000, "Twitch requested reconnect")
+      return
+    }
+
+    this.promptReconnectPending = false
+    this.scheduleReconnect({ prompt: true })
   }
 
   private handleAuthFailure(text: string) {
@@ -1102,23 +1319,33 @@ export class TwitchChatClient {
     this.ws?.close(4000, "Authentication failed")
   }
 
-  private scheduleReconnect() {
-    if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+  private scheduleReconnect(options?: { prompt?: boolean }) {
+    this.clearReconnectTimer()
     if (!this.sessionOpen || this.intentionalClose) return
     if (this.mode === "read" && this.desiredChannels.size === 0) return
 
-    const attempt = this.reconnectAttempt
-    this.reconnectAttempt += 1
-    const delay = Math.min(
-      RECONNECT_MAX_MS,
-      RECONNECT_DELAY_MS * 2 ** Math.min(attempt, 6)
-    )
+    let delay: number
+    if (options?.prompt) {
+      delay = Math.floor(
+        PROMPT_RECONNECT_MAX_JITTER_MS * Math.max(0, Math.min(1, this.random()))
+      )
+    } else {
+      const attempt = this.reconnectAttempt
+      this.reconnectAttempt += 1
+      delay = computeReconnectDelayMs({
+        attempt,
+        minMs: this.reconnectDelayMs,
+        maxMs: this.reconnectMaxMs,
+        random: this.random,
+      })
+    }
 
     this.emit({
       type: "log",
-      text: `Reconnecting in ${Math.round(delay / 1000)}s...`,
+      text: `Reconnecting in ${Math.max(1, Math.round(delay / 1000))}s...`,
     })
     this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
       this.welcomeReceived = false
       if (this.mode === "read") {
         this.joinedChannels.clear()
@@ -1131,12 +1358,18 @@ export class TwitchChatClient {
     }, delay)
   }
 
-  private clearTimers() {
-    this.stopHeartbeat()
+  private clearReconnectTimer() {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
     }
+  }
+
+  private clearTimers() {
+    this.stopHeartbeat()
+    this.clearHandshakeTimer()
+    this.clearStableConnectionTimer()
+    this.clearReconnectTimer()
   }
 }
 

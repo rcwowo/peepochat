@@ -610,8 +610,14 @@ class FakeWebSocket {
     this.sent.push(data)
   }
 
-  close() {
+  close(code = 1000, reason = "") {
+    if (this.readyState === FakeWebSocket.CLOSED) {
+      return
+    }
     this.readyState = FakeWebSocket.CLOSED
+    for (const listener of this.listeners.get("close") ?? []) {
+      listener({ code, reason })
+    }
   }
 
   receive(...lines: string[]) {
@@ -1130,6 +1136,182 @@ describe("TwitchChatClient join pacing and join/part races", () => {
       expect(
         socket.sent.filter((line) => line === "PART #b").length
       ).toBeGreaterThanOrEqual(2)
+    } finally {
+      client.close()
+    }
+  })
+
+  test("handles RECONNECT command by reconnecting promptly", async () => {
+    FakeWebSocket.instances = []
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
+
+    const events: TwitchChatEvent[] = []
+    const client = new TwitchChatClient((event) => events.push(event), "read", {
+      reconnectDelayMs: 5_000,
+      random: () => 0,
+    })
+
+    try {
+      client.setChannels(["alpha"])
+      const first = FakeWebSocket.instances[0]
+      first.receive(":tmi.twitch.tv 001 justinfan1 :Welcome, GLHF!")
+      first.receive(":tmi.twitch.tv RECONNECT")
+
+      expect(
+        events.some(
+          (event) =>
+            event.type === "connection-lost" &&
+            event.reason === "Twitch requested reconnect"
+        )
+      ).toBe(true)
+
+      await wait(30)
+      expect(FakeWebSocket.instances.length).toBeGreaterThanOrEqual(2)
+    } finally {
+      client.close()
+    }
+  })
+
+  test("times out IRC handshake when 001 never arrives", async () => {
+    FakeWebSocket.instances = []
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
+
+    const events: TwitchChatEvent[] = []
+    const client = new TwitchChatClient((event) => events.push(event), "read", {
+      handshakeTimeoutMs: 30,
+      reconnectDelayMs: 25,
+      random: () => 0,
+    })
+
+    try {
+      client.setChannels(["alpha"])
+      expect(FakeWebSocket.instances).toHaveLength(1)
+
+      await wait(90)
+      expect(
+        events.some(
+          (event) =>
+            event.type === "connection-lost" &&
+            event.reason === "Twitch IRC handshake timed out"
+        )
+      ).toBe(true)
+      expect(FakeWebSocket.instances.length).toBeGreaterThanOrEqual(2)
+    } finally {
+      client.close()
+    }
+  })
+
+  test("keeps backing off on flapping connections and resets only after staying stable", async () => {
+    FakeWebSocket.instances = []
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
+
+    const client = new TwitchChatClient(() => {}, "read", {
+      reconnectDelayMs: 20,
+      reconnectMaxMs: 500,
+      stableConnectionMs: 60,
+      random: () => 0,
+    })
+
+    try {
+      client.setChannels(["alpha"])
+      FakeWebSocket.instances[0].receive(
+        ":tmi.twitch.tv 001 justinfan1 :Welcome, GLHF!"
+      )
+      FakeWebSocket.instances[0].close()
+
+      await wait(35)
+      expect(FakeWebSocket.instances).toHaveLength(2)
+
+      FakeWebSocket.instances[1].receive(
+        ":tmi.twitch.tv 001 justinfan1 :Welcome, GLHF!"
+      )
+      FakeWebSocket.instances[1].close()
+
+      await wait(25)
+      expect(FakeWebSocket.instances).toHaveLength(2)
+
+      await wait(35)
+      expect(FakeWebSocket.instances).toHaveLength(3)
+
+      FakeWebSocket.instances[2].receive(
+        ":tmi.twitch.tv 001 justinfan1 :Welcome, GLHF!"
+      )
+      await wait(75)
+      FakeWebSocket.instances[2].close()
+
+      await wait(35)
+      expect(FakeWebSocket.instances).toHaveLength(4)
+    } finally {
+      client.close()
+    }
+  })
+
+  test("reconnectIfNeeded cancels backoff immediately without storming", () => {
+    FakeWebSocket.instances = []
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
+
+    let fakeNow = 10_000
+    const client = new TwitchChatClient(() => {}, "read", {
+      reconnectDelayMs: 60_000,
+      now: () => fakeNow,
+      random: () => 0,
+    })
+
+    try {
+      client.setChannels(["alpha"])
+      FakeWebSocket.instances[0].close()
+      expect(FakeWebSocket.instances).toHaveLength(1)
+
+      client.reconnectIfNeeded()
+      expect(FakeWebSocket.instances).toHaveLength(2)
+
+      FakeWebSocket.instances[1].close()
+      client.reconnectIfNeeded()
+      expect(FakeWebSocket.instances).toHaveLength(2)
+
+      fakeNow += 1_500
+      client.reconnectIfNeeded()
+      expect(FakeWebSocket.instances).toHaveLength(3)
+    } finally {
+      client.close()
+    }
+  })
+
+  test("gives a throttled background heartbeat one retry while failing real foreground timeouts", async () => {
+    FakeWebSocket.instances = []
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
+
+    let hidden = false
+    let fakeNow = 1_000
+    const events: TwitchChatEvent[] = []
+    const client = new TwitchChatClient((event) => events.push(event), "read", {
+      heartbeatIntervalMs: 500,
+      heartbeatPongTimeoutMs: 25,
+      reconnectDelayMs: 10_000,
+      isHidden: () => hidden,
+      now: () => fakeNow,
+      random: () => 0,
+    })
+
+    try {
+      client.setChannels(["alpha"])
+      const first = FakeWebSocket.instances[0]
+      first.receive(":tmi.twitch.tv 001 justinfan1 :Welcome, GLHF!")
+
+      fakeNow += 5_000
+      await wait(35)
+      expect(
+        events.filter((event) => event.type === "connection-lost")
+      ).toHaveLength(0)
+
+      first.receive(":tmi.twitch.tv PONG tmi.twitch.tv :tmi.twitch.tv")
+      await wait(40)
+      expect(
+        events.filter((event) => event.type === "connection-lost")
+      ).toHaveLength(0)
+
+      hidden = false
+      client.close()
     } finally {
       client.close()
     }

@@ -388,9 +388,24 @@ export function useChatConnection({
       sendClientRef.current?.forceReconnect("Browser went offline")
     }
 
+    const handleResume = () => {
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden"
+      ) {
+        return
+      }
+      readClientRef.current?.reconnectIfNeeded()
+      sendClientRef.current?.reconnectIfNeeded()
+    }
+
     window.addEventListener("offline", handleOffline)
+    window.addEventListener("online", handleResume)
+    document.addEventListener("visibilitychange", handleResume)
     return () => {
       window.removeEventListener("offline", handleOffline)
+      window.removeEventListener("online", handleResume)
+      document.removeEventListener("visibilitychange", handleResume)
     }
   }, [sendClientRef])
 

@@ -362,4 +362,77 @@ describe("TwitchEventSubClient", () => {
     expect(deleted).toEqual(["helix-3"])
     expect(created).toEqual(["0"])
   })
+
+  test("keeps backing off on flapping EventSub sockets and resets only after staying stable", async () => {
+    const client = createClient({
+      reconnectMinMs: 20,
+      reconnectMaxMs: 500,
+      stableConnectionMs: 60,
+      random: () => 0,
+      createSubscription: async ({ subscription }) =>
+        createdSub(subscription, "helix-1"),
+      deleteSubscription: async () => undefined,
+    })
+
+    client.setAuth({
+      accessToken: "token",
+      clientId: "client",
+      userId: "mod-1",
+    })
+    client.setDesiredSubscriptions([sub("1")])
+
+    sockets[0].welcome("session-1")
+    sockets[0].close()
+
+    await wait(35)
+    expect(sockets).toHaveLength(2)
+
+    sockets[1].welcome("session-2")
+    sockets[1].close()
+
+    await wait(25)
+    expect(sockets).toHaveLength(2)
+
+    await wait(35)
+    expect(sockets).toHaveLength(3)
+
+    sockets[2].welcome("session-3")
+    await wait(75)
+    sockets[2].close()
+
+    await wait(35)
+    expect(sockets).toHaveLength(4)
+  })
+
+  test("reconnectIfNeeded immediately reconnects from pending backoff", () => {
+    let fakeNow = 10_000
+    const client = createClient({
+      reconnectMinMs: 60_000,
+      now: () => fakeNow,
+      random: () => 0,
+      createSubscription: async ({ subscription }) =>
+        createdSub(subscription, "helix-1"),
+      deleteSubscription: async () => undefined,
+    })
+
+    client.setAuth({
+      accessToken: "token",
+      clientId: "client",
+      userId: "mod-1",
+    })
+    client.setDesiredSubscriptions([sub("1")])
+    sockets[0].close()
+    expect(sockets).toHaveLength(1)
+
+    client.reconnectIfNeeded()
+    expect(sockets).toHaveLength(2)
+
+    sockets[1].close()
+    client.reconnectIfNeeded()
+    expect(sockets).toHaveLength(2)
+
+    fakeNow += 1_500
+    client.reconnectIfNeeded()
+    expect(sockets).toHaveLength(3)
+  })
 })

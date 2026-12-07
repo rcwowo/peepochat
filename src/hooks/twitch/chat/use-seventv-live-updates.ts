@@ -338,7 +338,28 @@ export function useSevenTvLiveUpdates({
         handleUserEmoteSetChangeRef.current(event),
     })
 
+    const handleResume = () => {
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden"
+      ) {
+        return
+      }
+      if (enabledRef.current && subscribedRooms.size > 0) {
+        api.reconnectIfNeeded()
+      }
+    }
+
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", handleResume)
+      document.addEventListener("visibilitychange", handleResume)
+    }
+
     return () => {
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", handleResume)
+        document.removeEventListener("visibilitychange", handleResume)
+      }
       api.setHandlers({})
       api.disconnect()
       subscribedRooms.clear()

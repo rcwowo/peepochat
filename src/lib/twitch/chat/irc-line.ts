@@ -40,6 +40,10 @@ export function isIrcPongLine(rest: string): boolean {
   return /^(?::\S+ )?PONG(?:\s|$)/i.test(rest)
 }
 
+export function isIrcReconnectLine(rest: string): boolean {
+  return /^(?::\S+ )?RECONNECT(?:\s|$)/i.test(rest)
+}
+
 export function isIrcJoinLine(rest: string): boolean {
   return /^:\S+ JOIN #\S+/i.test(rest)
 }
