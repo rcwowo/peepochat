@@ -5,6 +5,25 @@ const DB_NAME = TTS_DATABASE_NAME
 const DB_VERSION = 1
 const ASSIGNMENTS_STORE = "assignments"
 const SOUND_EFFECTS_STORE = "soundEffects"
+const MAX_CACHED_VOICE_ASSIGNMENTS = 2_000
+
+const voiceAssignmentCache = new Map<string, TtsVoiceAssignment | null>()
+
+function cacheVoiceAssignment(
+  userName: string,
+  assignment: TtsVoiceAssignment | null
+) {
+  if (
+    !voiceAssignmentCache.has(userName) &&
+    voiceAssignmentCache.size >= MAX_CACHED_VOICE_ASSIGNMENTS
+  ) {
+    const oldest = voiceAssignmentCache.keys().next().value
+    if (oldest !== undefined) {
+      voiceAssignmentCache.delete(oldest)
+    }
+  }
+  voiceAssignmentCache.set(userName, assignment)
+}
 
 export type TtsSoundEffectAudioRecord = {
   id: string
@@ -26,6 +45,7 @@ let databasePromise: Promise<IDBDatabase> | null = null
 export function closeTtsDatabase() {
   const pending = databasePromise
   databasePromise = null
+  voiceAssignmentCache.clear()
   void pending?.then(
     (database) => database.close(),
     () => undefined
@@ -150,36 +170,53 @@ function replaceStore<T>(storeName: string, records: T[]): Promise<void> {
   )
 }
 
-export function getVoiceAssignment(
+export async function getVoiceAssignment(
   userName: string
 ): Promise<TtsVoiceAssignment | undefined> {
-  return withStore(ASSIGNMENTS_STORE, "readonly", (store) =>
-    store.get(userName)
+  if (voiceAssignmentCache.has(userName)) {
+    return voiceAssignmentCache.get(userName) ?? undefined
+  }
+  const result = await withStore<TtsVoiceAssignment | undefined>(
+    ASSIGNMENTS_STORE,
+    "readonly",
+    (store) => store.get(userName)
   )
+  cacheVoiceAssignment(userName, result ?? null)
+  return result
 }
 
-export function putVoiceAssignment(
+export async function putVoiceAssignment(
   assignment: TtsVoiceAssignment
 ): Promise<IDBValidKey> {
-  return withStore(ASSIGNMENTS_STORE, "readwrite", (store) =>
+  const key = await withStore(ASSIGNMENTS_STORE, "readwrite", (store) =>
     store.put(assignment)
   )
+  cacheVoiceAssignment(assignment.userName, assignment)
+  return key
 }
 
-export function deleteVoiceAssignment(userName: string): Promise<undefined> {
-  return withStore(ASSIGNMENTS_STORE, "readwrite", (store) =>
+export async function deleteVoiceAssignment(
+  userName: string
+): Promise<undefined> {
+  const result = await withStore(ASSIGNMENTS_STORE, "readwrite", (store) =>
     store.delete(userName)
   )
+  cacheVoiceAssignment(userName, null)
+  return result
 }
 
 export function getAllVoiceAssignments(): Promise<TtsVoiceAssignment[]> {
   return withStore(ASSIGNMENTS_STORE, "readonly", (store) => store.getAll())
 }
 
-export function replaceVoiceAssignments(
+export async function replaceVoiceAssignments(
   assignments: TtsVoiceAssignment[]
 ): Promise<void> {
-  return replaceStore(ASSIGNMENTS_STORE, assignments)
+  await replaceStore(ASSIGNMENTS_STORE, assignments)
+  voiceAssignmentCache.clear()
+  for (const assignment of assignments) {
+    cacheVoiceAssignment(assignment.userName, assignment)
+  }
 }
 
 export type UserDirectoryEntry = {
@@ -372,7 +409,13 @@ export async function replaceTtsData({
       "readwrite"
     )
 
-    transaction.oncomplete = () => resolve()
+    transaction.oncomplete = () => {
+      voiceAssignmentCache.clear()
+      for (const assignment of assignments) {
+        cacheVoiceAssignment(assignment.userName, assignment)
+      }
+      resolve()
+    }
     transaction.onerror = () =>
       reject(transaction.error ?? new Error("TTS store error"))
     transaction.onabort = () =>
