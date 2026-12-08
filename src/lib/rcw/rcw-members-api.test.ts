@@ -150,4 +150,38 @@ describe("fetchRcwMemberAssignments", () => {
       RcwMembersApiError
     )
   })
+
+  test("returns fetched data without throwing when localStorage writes fail", async () => {
+    mockFetch(jsonResponse(members))
+    const realStorage = window.localStorage
+    const originalDescriptor = Object.getOwnPropertyDescriptor(
+      window,
+      "localStorage"
+    )
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      get: () => ({
+        get length() {
+          return realStorage.length
+        },
+        clear: () => realStorage.clear(),
+        getItem: (key: string) => realStorage.getItem(key),
+        key: (index: number) => realStorage.key(index),
+        removeItem: (key: string) => realStorage.removeItem(key),
+        setItem: () => {
+          throw new DOMException("Quota exceeded", "QuotaExceededError")
+        },
+      }),
+    })
+
+    try {
+      expect(await fetchRcwMemberAssignments()).toEqual(members)
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(window, "localStorage", originalDescriptor)
+      } else {
+        delete (window as { localStorage?: Storage }).localStorage
+      }
+    }
+  })
 })

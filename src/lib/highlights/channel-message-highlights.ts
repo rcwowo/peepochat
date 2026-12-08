@@ -103,14 +103,23 @@ export function removeChannelMessageHighlight(
   notifyChannel(normalized)
 }
 
+export function clearChannelMessageHighlights(login: string) {
+  const normalized = normalizeChannelLogin(login)
+  if (!store.byChannel.delete(normalized)) {
+    return
+  }
+  notifyChannel(normalized)
+}
+
 export function useChannelMessageHighlights(
   channelLogin: string
 ): ReadonlyMap<string, ChannelMessageHighlight> {
   const login = normalizeChannelLogin(channelLogin)
-
-  return React.useSyncExternalStore(
-    (onStoreChange) => subscribeChannel(login, onStoreChange),
-    () => getChannelMap(login),
-    () => getChannelMap(login)
+  const subscribe = React.useCallback(
+    (onStoreChange: () => void) => subscribeChannel(login, onStoreChange),
+    [login]
   )
+  const getSnapshot = React.useCallback(() => getChannelMap(login), [login])
+
+  return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }

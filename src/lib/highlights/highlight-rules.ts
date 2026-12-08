@@ -113,17 +113,35 @@ function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
+const USERNAME_MENTION_PATTERN_CACHE_LIMIT = 32
+const usernameMentionPatternCache = new Map<string, RegExp>()
+
 function buildUsernameMentionPattern(accountLogin: string): RegExp | null {
   const login = accountLogin.trim().replace(/^@/, "").toLowerCase()
   if (!login) {
     return null
   }
 
+  const cached = usernameMentionPatternCache.get(login)
+  if (cached) {
+    return cached
+  }
+
   const escaped = escapeRegExp(login)
-  return new RegExp(
+  const pattern = new RegExp(
     `(?:(?<!\\w)@${escaped}(?![\\w-])|(?<![@\\w-])${escaped}(?![\\w-]))`,
     "i"
   )
+  if (
+    usernameMentionPatternCache.size >= USERNAME_MENTION_PATTERN_CACHE_LIMIT
+  ) {
+    const oldestKey = usernameMentionPatternCache.keys().next().value
+    if (oldestKey !== undefined) {
+      usernameMentionPatternCache.delete(oldestKey)
+    }
+  }
+  usernameMentionPatternCache.set(login, pattern)
+  return pattern
 }
 
 export function messageMentionsUsername(

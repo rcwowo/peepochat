@@ -51,8 +51,5 @@ export default defineConfig({
     __APP_VERSION__: JSON.stringify(process.env.npm_package_version),
     __BRANDING_VARIANT__: JSON.stringify(brandingVariant),
   },
-  build: {
-    chunkSizeWarningLimit: 900,
-  },
   appType: "spa",
 })

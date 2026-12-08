@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 
 import {
   collectChatSearchEntries,
+  collectChatSearchEntriesFromTimelines,
   collectRecentSearchUsernames,
   createChatSearchResultsCache,
   findKeywordHighlightRanges,
@@ -896,6 +897,137 @@ describe("updateChatSearchResults", () => {
     })
 
     expect(ids(results).sort()).toEqual(["2", "3"])
+  })
+
+  test("matches full rescan identically across appends, window shifts, multi-channel updates, and in-place deletions", () => {
+    const cache = createChatSearchResultsCache()
+    const parsed = parseChatSearchQuery("hello")
+    const isHidden = (message: TwitchChatMessage) => message.userName === "spam"
+    const getNicknameByLogin = (login: string) =>
+      login === "pal_user" ? "HelloPal" : null
+
+    const mk = (
+      channel: string,
+      seq: number,
+      overrides: Partial<TwitchChatMessage> = {}
+    ): TwitchTimelineItem =>
+      item(
+        chatMessage({
+          id: `msg-${String(seq).padStart(3, "0")}`,
+          channel,
+          receivedAt: new Date(
+            Date.parse("2026-01-01T00:00:00.000Z") + seq * 1_000
+          ).toISOString(),
+          text: seq % 2 === 0 ? `hello world ${seq}` : `other ${seq}`,
+          userName:
+            seq % 5 === 0 ? "pal_user" : seq % 7 === 0 ? "spam" : "user",
+          displayName: "User",
+          ...overrides,
+        })
+      )
+
+    const assertMatchesFullRescan = (
+      timelines: TwitchTimelineItem[][],
+      includeDeleted = false
+    ) => {
+      const incremental = updateChatSearchResults(cache, {
+        ...baseInput,
+        includeDeleted,
+        parsed,
+        timelines,
+        isHidden,
+        getNicknameByLogin,
+        nicknamesKey: "v1",
+      })
+      const full = searchChatEntries(
+        collectChatSearchEntriesFromTimelines(timelines, {
+          includeDeleted,
+          isHidden,
+        }),
+        parsed,
+        { getNicknameByLogin }
+      )
+      expect(incremental).toEqual(full)
+    }
+
+    const cap = 8
+    let alpha: TwitchTimelineItem[] = []
+    let bravo: TwitchTimelineItem[] = []
+
+    for (let seq = 1; seq <= 25; seq += 1) {
+      alpha = [...alpha, mk("alpha", seq)].slice(-cap)
+      if (seq % 2 === 0) {
+        bravo = [...bravo, mk("bravo", seq)].slice(-cap)
+      }
+      assertMatchesFullRescan([alpha, bravo])
+    }
+
+    alpha = [
+      ...alpha.slice(3),
+      mk("alpha", 26),
+      mk("alpha", 27),
+      mk("alpha", 28),
+    ]
+    assertMatchesFullRescan([alpha, bravo])
+
+    const targetIndex = alpha.findIndex(
+      (entry) => entry.kind === "chat" && entry.message.text.includes("hello")
+    )
+    expect(targetIndex).toBeGreaterThanOrEqual(0)
+    const target = alpha[targetIndex]!
+    if (target.kind === "chat") {
+      alpha = [
+        ...alpha.slice(0, targetIndex),
+        {
+          kind: "chat",
+          message: {
+            ...target.message,
+            deletedAt: "2026-01-01T01:00:00.000Z",
+          },
+        },
+        ...alpha.slice(targetIndex + 1),
+      ]
+    }
+    assertMatchesFullRescan([alpha, bravo])
+  })
+
+  test("scans only newly added entries during window shifts without rescanning retained overlap", () => {
+    const cache = createChatSearchResultsCache()
+    const parsed = parseChatSearchQuery("hello")
+    const scannedIds: string[] = []
+    const isHidden = (message: TwitchChatMessage) => {
+      scannedIds.push(message.id)
+      return false
+    }
+
+    const entries = Array.from({ length: 6 }, (_, index) =>
+      item(
+        chatMessage({
+          id: `m-${index}`,
+          receivedAt: `2026-01-01T00:00:0${index}.000Z`,
+          text: "hello there",
+        })
+      )
+    )
+
+    updateChatSearchResults(cache, {
+      ...baseInput,
+      parsed,
+      timelines: [entries.slice(0, 4)],
+      isHidden,
+    })
+    expect(scannedIds).toEqual(["m-0", "m-1", "m-2", "m-3"])
+
+    scannedIds.length = 0
+    const shifted = updateChatSearchResults(cache, {
+      ...baseInput,
+      parsed,
+      timelines: [entries.slice(1, 5)],
+      isHidden,
+    })
+
+    expect(scannedIds).toEqual(["m-4"])
+    expect(ids(shifted)).toEqual(["m-4", "m-3", "m-2", "m-1"])
   })
 
   test("recomputes when the nickname key changes", () => {

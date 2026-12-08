@@ -37,6 +37,7 @@ import type { MessageQuickActionId } from "@/lib/chat/message-quick-actions"
 import type { PingMatchRange } from "@/lib/highlights/highlight-rules"
 import type {
   DeletedMessagesBehavior,
+  GifMessageAppearance,
   MessageQuickActionsConfig,
   MessageTimestampFormat,
   TwitchAccount,
@@ -66,6 +67,7 @@ function ChatMessageRowInner({
   isAlternateRow = false,
   messageQuickActions,
   deletedMessagesBehavior,
+  gifMessageAppearance = "display",
   account,
   channelRoomId,
   selfChatState,
@@ -88,6 +90,7 @@ function ChatMessageRowInner({
   isAlternateRow?: boolean
   messageQuickActions: MessageQuickActionsConfig
   deletedMessagesBehavior: DeletedMessagesBehavior
+  gifMessageAppearance?: GifMessageAppearance
   account: TwitchAccount | null
   channelRoomId: string | null
   selfChatState: TwitchSelfChatState | null
@@ -102,6 +105,8 @@ function ChatMessageRowInner({
   const [pendingAction, setPendingAction] = React.useState<
     "delete" | "timeout" | "ban" | null
   >(null)
+  const [quickActionsActive, setQuickActionsActive] = React.useState(false)
+  const [timeoutMenuOpen, setTimeoutMenuOpen] = React.useState(false)
   const pendingActionRef = React.useRef<"delete" | "timeout" | "ban" | null>(
     null
   )
@@ -296,91 +301,108 @@ function ChatMessageRowInner({
     )
   }
 
-  const quickActionElements: Record<MessageQuickActionId, React.ReactNode> = {
-    copy: messageQuickActions.copyEnabled ? (
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-xs"
-        aria-label="Copy message"
-        className={QUICK_ACTION_BUTTON_CLASS}
-        onClick={() => {
-          void navigator.clipboard?.writeText(message.text)
-        }}
-      >
-        <CopyIcon className="size-3.5" />
-      </Button>
-    ) : null,
-    reply: showReplyButton ? (
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-xs"
-        aria-label="Reply"
-        className={QUICK_ACTION_BUTTON_CLASS}
-        onClick={startReply}
-      >
-        <CornerUpLeftIcon className="size-3.5" />
-      </Button>
-    ) : null,
-    delete: canDeleteMessage ? (
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-xs"
-        aria-label="Delete message"
-        className={QUICK_ACTION_DESTRUCTIVE_BUTTON_CLASS}
-        disabled={pendingAction !== null}
-        onClick={() => void runModerationAction("delete")}
-      >
-        <Trash2Icon className="size-3.5" />
-      </Button>
-    ) : null,
-    timeout: showTimeoutButton ? (
-      <DropdownMenu modal={false}>
-        <DropdownMenuTrigger asChild>
+  const renderQuickActions =
+    showQuickActions && (quickActionsActive || timeoutMenuOpen)
+
+  const quickActionElements: Record<
+    MessageQuickActionId,
+    React.ReactNode
+  > | null = renderQuickActions
+    ? {
+        copy: messageQuickActions.copyEnabled ? (
           <Button
             type="button"
             variant="ghost"
             size="icon-xs"
-            aria-label="Timeout user"
+            aria-label="Copy message"
             className={QUICK_ACTION_BUTTON_CLASS}
-            disabled={pendingAction !== null}
+            onClick={() => {
+              void navigator.clipboard?.writeText(message.text)
+            }}
           >
-            <ClockIcon className="size-3.5" />
+            <CopyIcon className="size-3.5" />
           </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="min-w-24">
-          {MODERATION_TIMEOUT_PRESETS.map((preset) => (
-            <DropdownMenuItem
-              key={preset.label}
-              className="cursor-pointer"
-              onSelect={() =>
-                void runModerationAction("timeout", {
-                  durationSeconds: preset.seconds,
-                })
+        ) : null,
+        reply: showReplyButton ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Reply"
+            className={QUICK_ACTION_BUTTON_CLASS}
+            onClick={startReply}
+          >
+            <CornerUpLeftIcon className="size-3.5" />
+          </Button>
+        ) : null,
+        delete: canDeleteMessage ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Delete message"
+            className={QUICK_ACTION_DESTRUCTIVE_BUTTON_CLASS}
+            disabled={pendingAction !== null}
+            onClick={() => void runModerationAction("delete")}
+          >
+            <Trash2Icon className="size-3.5" />
+          </Button>
+        ) : null,
+        timeout: showTimeoutButton ? (
+          <DropdownMenu
+            modal={false}
+            open={timeoutMenuOpen}
+            onOpenChange={(nextOpen) => {
+              setTimeoutMenuOpen(nextOpen)
+              if (!nextOpen) {
+                setQuickActionsActive(false)
               }
-            >
-              {preset.label}
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    ) : null,
-    ban: showBanButton ? (
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-xs"
-        aria-label="Ban user"
-        className={QUICK_ACTION_DESTRUCTIVE_BUTTON_CLASS}
-        disabled={pendingAction !== null}
-        onClick={() => void runModerationAction("ban")}
-      >
-        <BanIcon className="size-3.5" />
-      </Button>
-    ) : null,
-  }
+            }}
+          >
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label="Timeout user"
+                className={QUICK_ACTION_BUTTON_CLASS}
+                disabled={pendingAction !== null}
+              >
+                <ClockIcon className="size-3.5" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-24">
+              {MODERATION_TIMEOUT_PRESETS.map((preset) => (
+                <DropdownMenuItem
+                  key={preset.label}
+                  className="cursor-pointer"
+                  onSelect={() =>
+                    void runModerationAction("timeout", {
+                      durationSeconds: preset.seconds,
+                    })
+                  }
+                >
+                  {preset.label}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null,
+        ban: showBanButton ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Ban user"
+            className={QUICK_ACTION_DESTRUCTIVE_BUTTON_CLASS}
+            disabled={pendingAction !== null}
+            onClick={() => void runModerationAction("ban")}
+          >
+            <BanIcon className="size-3.5" />
+          </Button>
+        ) : null,
+      }
+    : null
 
   const messageContent = (
     <>
@@ -442,6 +464,7 @@ function ChatMessageRowInner({
                 text={displayContent.text}
                 emotes={displayContent.emotes}
                 gifs={displayContent.gifs}
+                gifMessageAppearance={gifMessageAppearance}
                 pingMatchRange={displayPingMatchRange}
                 highlightRanges={displaySearchHighlightRanges}
                 channelLogin={message.channel}
@@ -461,6 +484,7 @@ function ChatMessageRowInner({
               text={displayContent.text}
               emotes={displayContent.emotes}
               gifs={displayContent.gifs}
+              gifMessageAppearance={gifMessageAppearance}
               pingMatchRange={displayPingMatchRange}
               highlightRanges={displaySearchHighlightRanges}
               channelLogin={message.channel}
@@ -473,6 +497,35 @@ function ChatMessageRowInner({
 
   return (
     <div
+      onMouseEnter={
+        showQuickActions ? () => setQuickActionsActive(true) : undefined
+      }
+      onMouseLeave={
+        showQuickActions
+          ? () => {
+              if (!timeoutMenuOpen) {
+                setQuickActionsActive(false)
+              }
+            }
+          : undefined
+      }
+      onFocusCapture={
+        showQuickActions ? () => setQuickActionsActive(true) : undefined
+      }
+      onBlurCapture={
+        showQuickActions
+          ? (event) => {
+              if (
+                !timeoutMenuOpen &&
+                !event.currentTarget.contains(
+                  event.relatedTarget as Node | null
+                )
+              ) {
+                setQuickActionsActive(false)
+              }
+            }
+          : undefined
+      }
       className={cn(
         "chat-message group relative px-3 leading-5",
         isHistorical && "chat-message--historical",
@@ -490,8 +543,8 @@ function ChatMessageRowInner({
           "chat-message--deleted-hover"
       )}
     >
-      {showQuickActions ? (
-        <div className="pointer-events-none absolute top-0 right-2 z-10 -translate-y-1/2 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100">
+      {quickActionElements ? (
+        <div className="pointer-events-auto absolute top-0 right-2 z-10 -translate-y-1/2">
           <div className="pointer-events-auto flex cursor-pointer items-center gap-1 rounded-md bg-background/80 p-0.5 shadow-sm ring-1 ring-border/40 backdrop-blur-sm">
             {onJumpToMessage ? (
               <Button

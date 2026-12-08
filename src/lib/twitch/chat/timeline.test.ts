@@ -6,12 +6,17 @@ import {
   parseIrcPrivmsg,
 } from "@/lib/twitch/chat/chat"
 import {
+  appendLiveTimelineWithIndex,
   appendTimelineWithinLimit,
   applyDeletedBehaviorToTimeline,
   buildSyncChannelsKey,
+  captureDisconnectTimelineAnchor,
   createEmptyRoom,
+  createRoomTimelineIndex,
   getTimelineMessageIds,
+  mergeReconnectGapTimeline,
   notifyChatMessageDeleted,
+  notifyChatMessagesDeleted,
   partitionTimeline,
   partitionTimelineWithKnownIds,
   purgeDeletedChatEntries,
@@ -31,11 +36,12 @@ const DELETED_AT = "2024-01-01T00:00:00.000Z"
 function chat(
   id: string,
   userName: string,
-  options: { userId?: string; isHistorical?: boolean } = {}
+  options: { userId?: string; isHistorical?: boolean; tsMs?: number } = {}
 ): TwitchTimelineItem {
   const userIdTag = options.userId ? `;user-id=${options.userId}` : ""
+  const ts = options.tsMs ?? 1700000000000
   const message = parseIrcPrivmsg(
-    `@id=${id};tmi-sent-ts=1700000000000${userIdTag} :${userName}!${userName}@${userName}.tmi.twitch.tv PRIVMSG #chan :message ${id}`
+    `@id=${id};tmi-sent-ts=${ts}${userIdTag} :${userName}!${userName}@${userName}.tmi.twitch.tv PRIVMSG #chan :message ${id}`
   )
   if (!message) throw new Error("fixture failed to parse")
   return { kind: "chat", message, isHistorical: options.isHistorical }
@@ -404,6 +410,244 @@ describe("notifyChatMessageDeleted", () => {
 
     notifyChatMessageDeleted("chan", "msg-1")
 
-    expect(received).toEqual([{ channelLogin: "chan", messageId: "msg-1" }])
+    expect(received).toEqual([
+      { channelLogin: "chan", messageIds: ["msg-1"], messageId: "msg-1" },
+    ])
+  })
+
+  test("batches multiple deletions into a single event and skips empty batches", () => {
+    window.addEventListener("peepochat:message-deleted", listener)
+
+    notifyChatMessagesDeleted("chan", [])
+    notifyChatMessagesDeleted("chan", ["msg-1", "msg-2", "msg-3"])
+
+    expect(received).toEqual([
+      { channelLogin: "chan", messageIds: ["msg-1", "msg-2", "msg-3"] },
+    ])
+  })
+})
+
+describe("mergeReconnectGapTimeline", () => {
+  const divider = (): TwitchTimelineItem => ({
+    kind: "system",
+    message: {
+      ...createChatModesSystemMessage({
+        channel: "chan",
+        roomId: "1",
+        text: "Some messages may be missing from while you were disconnected.",
+        receivedAt: new Date(1700000002500).toISOString(),
+      }),
+      id: "gap-divider",
+    },
+    isHistorical: false,
+  })
+
+  test("inserts only newer gap messages after pre-disconnect anchor in timestamp order and dedupes", () => {
+    const preDisconnect = [
+      chat("h1", "a", { isHistorical: true, tsMs: 1700000000100 }),
+      chat("l1", "a", { tsMs: 1700000001000 }),
+      chat("l2", "a", { tsMs: 1700000002000 }),
+    ]
+    const anchor = captureDisconnectTimelineAnchor(preDisconnect, 1700000002100)
+    const existing = [
+      ...preDisconnect,
+      chat("l3", "b", { tsMs: 1700000005000 }),
+      chat("l4", "b", { tsMs: 1700000006000 }),
+    ]
+
+    const fetched = [
+      chat("old", "a", { tsMs: 1700000000500 }),
+      chat("l1", "a", { tsMs: 1700000001000 }),
+      chat("l2", "a", { tsMs: 1700000002000 }),
+      chat("g2", "c", { tsMs: 1700000004000 }),
+      chat("g1", "c", { tsMs: 1700000003000 }),
+      chat("g1", "c", { tsMs: 1700000003000 }),
+      chat("l3", "b", { tsMs: 1700000005000 }),
+    ]
+
+    const merged = mergeReconnectGapTimeline({
+      existingTimeline: existing,
+      fetchedMessages: fetched,
+      anchor,
+      limit: 50,
+      createGapDivider: divider,
+    })
+
+    expect(merged.missingMessagesPossible).toBe(false)
+    expect(ids(merged.timeline)).toEqual([
+      "h1",
+      "l1",
+      "l2",
+      "g1",
+      "g2",
+      "l3",
+      "l4",
+    ])
+    expect(merged.insertedMessages.map((message) => message.id)).toEqual([
+      "g2",
+      "g1",
+    ])
+    expect(
+      merged.timeline
+        .filter((entry) => entry.isHistorical)
+        .map((e) => e.message.id)
+    ).toEqual(["h1"])
+  })
+
+  test("inserts a gap divider when the fetched window no longer overlaps the disconnect anchor", () => {
+    const preDisconnect = [
+      chat("l1", "a", { tsMs: 1700000001000 }),
+      chat("l2", "a", { tsMs: 1700000002000 }),
+    ]
+    const anchor = captureDisconnectTimelineAnchor(preDisconnect, 1700000002100)
+    const existing = [
+      ...preDisconnect,
+      chat("l3", "b", { tsMs: 1700000009000 }),
+    ]
+    const fetched = [
+      chat("g10", "c", { tsMs: 1700000007000 }),
+      chat("g11", "c", { tsMs: 1700000008000 }),
+    ]
+
+    const merged = mergeReconnectGapTimeline({
+      existingTimeline: existing,
+      fetchedMessages: fetched,
+      anchor,
+      limit: 50,
+      createGapDivider: divider,
+    })
+
+    expect(merged.missingMessagesPossible).toBe(true)
+    expect(ids(merged.timeline)).toEqual([
+      "l1",
+      "l2",
+      "gap-divider",
+      "g10",
+      "g11",
+      "l3",
+    ])
+  })
+
+  test("uses an earlier overlapping pre-disconnect message when the exact anchor was deleted", () => {
+    const preDisconnect = [
+      chat("l1", "a", { tsMs: 1700000001000 }),
+      chat("l2", "a", { tsMs: 1700000002000 }),
+    ]
+    const anchor = captureDisconnectTimelineAnchor(preDisconnect, 1700000002100)
+    const existing = [
+      chat("l1", "a", { tsMs: 1700000001000 }),
+      chat("l3", "b", { tsMs: 1700000005000 }),
+    ]
+    const fetched = [
+      chat("l1", "a", { tsMs: 1700000001000 }),
+      chat("g1", "c", { tsMs: 1700000003000 }),
+    ]
+
+    const merged = mergeReconnectGapTimeline({
+      existingTimeline: existing,
+      fetchedMessages: fetched,
+      anchor,
+      limit: 50,
+      createGapDivider: divider,
+    })
+
+    expect(merged.missingMessagesPossible).toBe(false)
+    expect(ids(merged.timeline)).toEqual(["l1", "g1", "l3"])
+  })
+
+  test("inserts a gap divider when recent messages returns empty after pre-disconnect traffic", () => {
+    const preDisconnect = [chat("l1", "a", { tsMs: 1700000001000 })]
+    const anchor = captureDisconnectTimelineAnchor(preDisconnect, 1700000001500)
+    const existing = [
+      ...preDisconnect,
+      chat("l2", "b", { tsMs: 1700000004000 }),
+    ]
+
+    const merged = mergeReconnectGapTimeline({
+      existingTimeline: existing,
+      fetchedMessages: [],
+      anchor,
+      limit: 50,
+      createGapDivider: divider,
+    })
+
+    expect(merged.missingMessagesPossible).toBe(true)
+    expect(ids(merged.timeline)).toEqual(["l1", "gap-divider", "l2"])
+  })
+
+  test("respects the timeline limit when merging gap messages", () => {
+    const preDisconnect = [
+      chat("l1", "a", { tsMs: 1700000001000 }),
+      chat("l2", "a", { tsMs: 1700000002000 }),
+    ]
+    const anchor = captureDisconnectTimelineAnchor(preDisconnect, 1700000002100)
+    const fetched = [
+      chat("l2", "a", { tsMs: 1700000002000 }),
+      chat("g1", "c", { tsMs: 1700000003000 }),
+      chat("g2", "c", { tsMs: 1700000004000 }),
+    ]
+
+    const merged = mergeReconnectGapTimeline({
+      existingTimeline: preDisconnect,
+      fetchedMessages: fetched,
+      anchor,
+      limit: 3,
+      createGapDivider: divider,
+    })
+
+    expect(ids(merged.timeline)).toEqual(["l2", "g1", "g2"])
+  })
+})
+
+describe("appendLiveTimelineWithIndex", () => {
+  test("dedupes across batches, promotes historical rows, evicts at limit, and heals on external mutation", () => {
+    const index = createRoomTimelineIndex()
+    let timeline = [
+      chat("h1", "a", { isHistorical: true }),
+      chat("h2", "a", { isHistorical: true }),
+      chat("l1", "b"),
+    ]
+
+    const first = appendLiveTimelineWithIndex(
+      timeline,
+      [chat("l1", "b"), chat("l2", "b"), chat("l2", "b")],
+      4,
+      index
+    )
+    timeline = first.timeline
+    expect(ids(timeline)).toEqual(["h1", "h2", "l1", "l2"])
+    expect(first.addedCount).toBe(1)
+    expect(first.skippedIds).toEqual(["l1", "l2"])
+
+    const promoted = appendLiveTimelineWithIndex(
+      timeline,
+      [chat("h2", "a"), chat("l3", "c")],
+      4,
+      index
+    )
+    timeline = promoted.timeline
+    expect(ids(timeline)).toEqual(["l1", "l2", "h2", "l3"])
+    expect(promoted.promotedIds).toEqual(["h2"])
+    expect(timeline.some((entry) => entry.isHistorical)).toBe(false)
+
+    const afterEvict = appendLiveTimelineWithIndex(
+      timeline,
+      [chat("h1", "a")],
+      4,
+      index
+    )
+    timeline = afterEvict.timeline
+    expect(ids(timeline)).toEqual(["l2", "h2", "l3", "h1"])
+
+    const externallyReplaced = timeline.filter(
+      (entry) => entry.message.id !== "h2"
+    )
+    const healed = appendLiveTimelineWithIndex(
+      externallyReplaced,
+      [chat("h2", "a")],
+      4,
+      index
+    )
+    expect(ids(healed.timeline)).toEqual(["l2", "l3", "h1", "h2"])
   })
 })

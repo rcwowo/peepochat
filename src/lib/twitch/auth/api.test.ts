@@ -17,6 +17,7 @@ import {
   fetchTwitchModeratorStatus,
   fetchTwitchUser,
   fetchTwitchUsersById,
+  fetchTwitchUsersByLogin,
   fetchUserChatEmotes,
   revokeTwitchToken,
   validateTwitchToken,
@@ -102,11 +103,68 @@ describe("validateTwitchToken", () => {
   })
 
   test("rejects an invalid or expired token with status 401", async () => {
-    mockFetch(
+    const fetchMock = mockFetch(
       jsonResponse({ status: 401, message: "invalid access token" }, 401)
     )
     const error = await caught(validateTwitchToken(TOKEN))
     expect(error.status).toBe(401)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  test("uses a non-expiry error message for non-401 failures", async () => {
+    setSystemTime(new Date("2026-01-01T00:00:00Z"))
+    mockFetch(
+      jsonResponse({ message: "rate limited" }, 429, {
+        "Ratelimit-Reset": String(
+          Math.floor(Date.parse("2026-01-01T00:01:00Z") / 1000)
+        ),
+      })
+    )
+    const error = await caught(validateTwitchToken(TOKEN))
+    expect(error.status).toBe(429)
+    expect(error.retryAfterMs).toBe(60_000)
+    expect(error.message).not.toMatch(/invalid or expired/i)
+  })
+
+  test("retries transient 5xx responses before succeeding", async () => {
+    const fetchMock = mockFetch(
+      jsonResponse({}, 503),
+      jsonResponse({
+        client_id: "cid",
+        login: "viewer",
+        user_id: "1",
+        expires_in: 3600,
+      })
+    )
+
+    const result = await validateTwitchToken(TOKEN)
+    expect(result.login).toBe("viewer")
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  test("passes a timeout signal to /validate", async () => {
+    const fetchMock = spyOn(globalThis, "fetch").mockImplementation(((
+      _,
+      init
+    ) => {
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(
+            init.signal?.reason ?? new DOMException("Timeout", "TimeoutError")
+          )
+        })
+      })
+    }) as typeof fetch)
+
+    const controller = new AbortController()
+    const promise = validateTwitchToken(TOKEN, {
+      signal: controller.signal,
+      timeoutMs: 20,
+    })
+    controller.abort(new DOMException("Cancelled", "AbortError"))
+
+    await expect(promise).rejects.toThrow()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -211,9 +269,67 @@ describe("fetchTwitchUsersById", () => {
 
   test("fails if any chunk fails", async () => {
     const ids = Array.from({ length: 101 }, (_, index) => `${index}`)
-    mockFetch(jsonResponse({ data: [] }), jsonResponse({}, 503))
+    mockFetch(
+      jsonResponse({ data: [] }),
+      jsonResponse({}, 503),
+      jsonResponse({}, 503),
+      jsonResponse({}, 503)
+    )
     expect(
       (await caught(fetchTwitchUsersById(ids, TOKEN, CLIENT))).status
+    ).toBe(503)
+  })
+})
+
+describe("fetchTwitchUsersByLogin", () => {
+  test("normalizes, dedupes logins and splits requests into chunks of 100", async () => {
+    const logins = Array.from({ length: 150 }, (_, index) => `user${index}`)
+    const respondWithRequestedUsers = async (input: RequestInfo | URL) => {
+      const requested = new URL(String(input)).searchParams.getAll("login")
+      return jsonResponse({
+        data: requested.map((login, index) => ({
+          id: `${login}-${index}`,
+          login,
+          display_name: login.toUpperCase(),
+        })),
+      })
+    }
+    const fetchMock = spyOn(globalThis, "fetch").mockImplementation(
+      respondWithRequestedUsers as typeof fetch
+    )
+
+    const users = await fetchTwitchUsersByLogin(
+      [...logins, " #USER0 ", "", "  "],
+      TOKEN,
+      CLIENT
+    )
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(call(fetchMock, 0).url.searchParams.getAll("login")).toHaveLength(
+      100
+    )
+    expect(call(fetchMock, 1).url.searchParams.getAll("login")).toHaveLength(50)
+    expect(users.map((user) => user.login)).toEqual(logins)
+  })
+
+  test("skips the request entirely for empty input", async () => {
+    const fetchMock = mockFetch()
+    expect(
+      await fetchTwitchUsersByLogin([" ", "#", ""], TOKEN, CLIENT)
+    ).toEqual([])
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  test("fails if any chunk fails", async () => {
+    const logins = Array.from({ length: 101 }, (_, index) => `user${index}`)
+    mockFetch(
+      jsonResponse({ data: [] }),
+      jsonResponse({}, 503),
+      jsonResponse({}, 503),
+      jsonResponse({}, 503)
+    )
+    expect(
+      (await caught(fetchTwitchUsersByLogin(logins, TOKEN, CLIENT))).status
     ).toBe(503)
   })
 })
@@ -277,6 +393,8 @@ describe("paginated endpoints", () => {
   test("fetchTwitchFollowedChannels stops on an error mid-pagination", async () => {
     mockFetch(
       jsonResponse({ data: [], pagination: { cursor: "c" } }),
+      jsonResponse({}, 500),
+      jsonResponse({}, 500),
       jsonResponse({}, 500)
     )
     const error = await caught(
@@ -287,6 +405,36 @@ describe("paginated endpoints", () => {
       })
     )
     expect(error.status).toBe(500)
+  })
+
+  test("fetchTwitchFollowedChannels caps pagination and stops on repeated cursors", async () => {
+    const fetchMock = spyOn(globalThis, "fetch").mockImplementation((async (
+      input: RequestInfo | URL
+    ) => {
+      const after = new URL(String(input)).searchParams.get("after") ?? "0"
+      const index = Number(after)
+      return jsonResponse({
+        data: [
+          {
+            broadcaster_id: String(index + 1),
+            broadcaster_login: `chan${index + 1}`,
+            broadcaster_name: `Chan${index + 1}`,
+            followed_at: "2024-01-01T00:00:00Z",
+          },
+        ],
+        pagination: { cursor: String(index + 1) },
+      })
+    }) as typeof fetch)
+
+    const capped = await fetchTwitchFollowedChannels({
+      userId: "me",
+      accessToken: TOKEN,
+      clientId: CLIENT,
+      maxPages: 3,
+    })
+
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(capped.map((c) => c.login)).toEqual(["chan1", "chan2", "chan3"])
   })
 
   test("fetchUserChatEmotes paginates and resolves image URLs", async () => {
@@ -439,6 +587,18 @@ describe("moderation error handling", () => {
       jsonResponse({}, 429, { "Retry-After": "Thu, 01 Jan 2026 00:00:10 GMT" })
     )
     expect((await caught(deleteMessage())).retryAfterMs).toBe(10_000)
+  })
+
+  test("parses Ratelimit-Reset epoch seconds on 429 responses", async () => {
+    setSystemTime(new Date("2026-01-01T00:00:00Z"))
+    const resetEpoch = Math.floor(Date.parse("2026-01-01T00:00:15Z") / 1000)
+    mockFetch(
+      jsonResponse({}, 429, {
+        "Ratelimit-Remaining": "0",
+        "Ratelimit-Reset": String(resetEpoch),
+      })
+    )
+    expect((await caught(deleteMessage())).retryAfterMs).toBe(15_000)
   })
 
   test("falls back to the default message for a non-JSON error body", async () => {

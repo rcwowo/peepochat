@@ -46,6 +46,82 @@ export function createNicknameByLoginMap(
   return map
 }
 
+export type NicknameStore = {
+  getNickname: (login: string | null | undefined) => string | null
+  subscribe: (
+    login: string | null | undefined,
+    listener: () => void
+  ) => () => void
+  setEntries: (entries: NicknameEntryLike[]) => void
+}
+
+export function createNicknameStore(
+  initialEntries: NicknameEntryLike[] = []
+): NicknameStore {
+  let nicknames = createNicknameByLoginMap(initialEntries)
+  const listenersByLogin = new Map<string, Set<() => void>>()
+
+  const normalize = (login: string | null | undefined): string => {
+    if (!login) return ""
+    return login.trim().toLowerCase()
+  }
+
+  return {
+    getNickname(login) {
+      const normalized = normalize(login)
+      if (!normalized) return null
+      return nicknames.get(normalized) ?? null
+    },
+    subscribe(login, listener) {
+      const normalized = normalize(login)
+      if (!normalized) {
+        return () => undefined
+      }
+
+      let listeners = listenersByLogin.get(normalized)
+      if (!listeners) {
+        listeners = new Set()
+        listenersByLogin.set(normalized, listeners)
+      }
+      listeners.add(listener)
+
+      return () => {
+        const current = listenersByLogin.get(normalized)
+        if (!current) return
+        current.delete(listener)
+        if (current.size === 0) {
+          listenersByLogin.delete(normalized)
+        }
+      }
+    },
+    setEntries(entries) {
+      const next = createNicknameByLoginMap(entries)
+      const changedLogins: string[] = []
+
+      for (const [login, value] of next) {
+        if (nicknames.get(login) !== value) {
+          changedLogins.push(login)
+        }
+      }
+      for (const login of nicknames.keys()) {
+        if (!next.has(login)) {
+          changedLogins.push(login)
+        }
+      }
+
+      nicknames = next
+
+      for (const login of changedLogins) {
+        const listeners = listenersByLogin.get(login)
+        if (!listeners) continue
+        for (const listener of [...listeners]) {
+          listener()
+        }
+      }
+    },
+  }
+}
+
 export function createNicknameMentionMap(
   entries: NicknameEntryLike[]
 ): Map<string, string> {

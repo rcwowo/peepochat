@@ -9,17 +9,23 @@ import { devChatLogger } from "@/lib/dev-logger"
 import type { DeletedMessagesBehavior } from "@/lib/peepochat/peepochat-config"
 import { LIVE_MESSAGES_PER_CHANNEL_DEFAULT } from "@/lib/peepochat/peepochat-config"
 import {
-  appendTimelineWithinLimit,
-  getTimelineMessageIds,
+  appendLiveTimelineWithIndex,
+  createRoomTimelineIndex,
+  mergeReconnectGapTimeline,
   partitionTimeline,
   partitionTimelineWithKnownIds,
   purgeDeletedChatEntries,
   purgeMessagesFromUsers,
   trimTimeline,
+  type DisconnectTimelineAnchor,
+  type RoomTimelineIndex,
   type TimelineMatchableMessage,
 } from "@/lib/twitch/chat/timeline"
 import { normalizeChannelLogin } from "@/lib/twitch/channel/channel"
-import type { TwitchSystemMessage } from "@/lib/twitch/chat/chat"
+import type {
+  TwitchChatMessage,
+  TwitchSystemMessage,
+} from "@/lib/twitch/chat/chat"
 import type {
   TwitchChatRoomState,
   TwitchTimelineItem,
@@ -51,6 +57,9 @@ export function useTimeline({
   const pendingLiveTimelineRef = React.useRef<
     Map<string, PendingLiveTimelineBatch>
   >(new Map())
+  const timelineIndicesRef = React.useRef<Map<string, RoomTimelineIndex>>(
+    new Map()
+  )
   const onTimelineItemsRef = React.useRef(onTimelineItems)
   React.useLayoutEffect(() => {
     onTimelineItemsRef.current = onTimelineItems
@@ -83,146 +92,66 @@ export function useTimeline({
           return room
         }
 
-        const timeline = room.timeline
-        let historicalCount = 0
-        while (
-          historicalCount < timeline.length &&
-          timeline[historicalCount].isHistorical
-        ) {
-          historicalCount += 1
+        const normalized = normalizeChannelLogin(login)
+        let index = timelineIndicesRef.current.get(normalized)
+        if (!index) {
+          index = createRoomTimelineIndex()
+          timelineIndicesRef.current.set(normalized, index)
         }
 
-        if (historicalCount === 0) {
-          const knownIds = getTimelineMessageIds(timeline)
-          const toAdd: TwitchTimelineItem[] = []
-          for (const item of liveItems) {
-            const messageId = item.message.id
-            if (knownIds.has(messageId)) {
-              continue
-            }
-            knownIds.add(messageId)
-            toAdd.push(item)
-          }
+        const result = appendLiveTimelineWithIndex(
+          room.timeline,
+          liveItems,
+          liveMessageLimitRef.current,
+          index
+        )
 
-          if (toAdd.length === 0) {
-            if (nextRoomId === room.roomId) {
-              return room
-            }
-
-            return {
-              ...room,
-              roomId: nextRoomId,
-            }
-          }
-
-          const nextTimeline = appendTimelineWithinLimit(
-            timeline,
-            toAdd,
-            liveMessageLimitRef.current
-          )
-
+        for (const promotedId of result.promotedIds) {
           devChatLogger.debugLazy(() => [
-            "timeline:append-live",
-            {
-              login,
-              added: toAdd.length,
-              total: nextTimeline.length,
-            },
+            "timeline:promote-historical",
+            { login, id: promotedId },
           ])
+        }
 
+        for (const skippedId of result.skippedIds) {
+          devChatLogger.debugLazy(() => [
+            "timeline:skip-dedup",
+            { login, id: skippedId },
+          ])
+        }
+
+        if (result.addedCount === 0) {
           if (nextRoomId === room.roomId) {
-            return { ...room, timeline: nextTimeline }
+            return room
           }
 
           return {
             ...room,
             roomId: nextRoomId,
-            timeline: nextTimeline,
           }
-        }
-
-        const { historical, live, knownIds } =
-          partitionTimelineWithKnownIds(timeline)
-        const nextHistorical = [...historical]
-        const nextLive = [...live]
-        const historicalIndexByMessageId = new Map<string, number>()
-        for (let index = 0; index < nextHistorical.length; index++) {
-          historicalIndexByMessageId.set(
-            nextHistorical[index].message.id,
-            index
-          )
-        }
-
-        for (const item of liveItems) {
-          const messageId = item.message.id
-          const historicalIndex = historicalIndexByMessageId.get(messageId)
-          if (historicalIndex !== undefined) {
-            devChatLogger.debugLazy(() => [
-              "timeline:promote-historical",
-              {
-                login,
-                id: messageId,
-                kind: item.kind,
-              },
-            ])
-            nextHistorical.splice(historicalIndex, 1)
-            historicalIndexByMessageId.delete(messageId)
-            for (const [id, index] of historicalIndexByMessageId) {
-              if (index > historicalIndex) {
-                historicalIndexByMessageId.set(id, index - 1)
-              }
-            }
-            nextLive.push(item)
-            continue
-          }
-
-          if (knownIds.has(messageId)) {
-            devChatLogger.debugLazy(() => [
-              "timeline:skip-dedup",
-              {
-                login,
-                id: messageId,
-                kind: item.kind,
-              },
-            ])
-            continue
-          }
-
-          knownIds.add(messageId)
-          nextLive.push(item)
-        }
-
-        const addedCount = nextLive.length - live.length
-        if (
-          addedCount === 0 &&
-          nextHistorical.length === historical.length &&
-          nextRoomId === room.roomId
-        ) {
-          return room
         }
 
         devChatLogger.debugLazy(() => [
           "timeline:append-live",
           {
             login,
-            added: addedCount,
-            total: nextHistorical.length + nextLive.length,
+            added: result.addedCount,
+            total: result.timeline.length,
           },
         ])
 
-        const nextTimeline = trimWithLimit([...nextHistorical, ...nextLive])
         if (nextRoomId === room.roomId) {
-          return { ...room, timeline: nextTimeline }
+          return { ...room, timeline: result.timeline }
         }
 
         return {
           ...room,
           roomId: nextRoomId,
-          timeline: nextTimeline,
+          timeline: result.timeline,
         }
       })
     },
-    [trimWithLimit, updateRoom]
+    [updateRoom]
   )
 
   const flushLiveTimelineBatch = React.useCallback(
@@ -368,6 +297,100 @@ export function useTimeline({
     [hideBlockedUsersRef, isUserBlockedRef, trimWithLimit, updateRoom]
   )
 
+  const mergeReconnectTimeline = React.useCallback(
+    (
+      login: string,
+      items: TwitchTimelineItem[],
+      anchor: DisconnectTimelineAnchor,
+      createGapDivider?: () => TwitchTimelineItem
+    ): {
+      insertedMessages: TwitchChatMessage[]
+      missingMessagesPossible: boolean
+    } => {
+      const normalized = normalizeChannelLogin(login)
+      flushLiveTimelineBatchRef.current(normalized)
+
+      let insertedItems: TwitchTimelineItem[] = []
+      let insertedMessages: TwitchChatMessage[] = []
+      let missingMessagesPossible = false
+
+      const visibleItems = items.filter((item) => {
+        if (
+          item.kind === "chat" &&
+          hideBlockedUsersRef.current &&
+          isUserBlockedRef.current(item.message.userId, item.message.userName)
+        ) {
+          return false
+        }
+        return true
+      })
+
+      updateRoom(normalized, (room) => {
+        const merged = mergeReconnectGapTimeline({
+          existingTimeline: room.timeline,
+          fetchedMessages: visibleItems,
+          anchor,
+          limit: liveMessageLimitRef.current,
+          createGapDivider,
+        })
+
+        insertedItems = merged.insertedItems
+        insertedMessages = merged.insertedMessages
+        missingMessagesPossible = merged.missingMessagesPossible
+
+        if (merged.timeline === room.timeline) {
+          return room
+        }
+
+        return {
+          ...room,
+          timeline: merged.timeline,
+        }
+      })
+
+      if (insertedItems.length > 0) {
+        onTimelineItemsRef.current?.(normalized, insertedItems, { flush: true })
+      }
+
+      return { insertedMessages, missingMessagesPossible }
+    },
+    [hideBlockedUsersRef, isUserBlockedRef, updateRoom]
+  )
+
+  const insertDisconnectGapDivider = React.useCallback(
+    (
+      login: string,
+      anchor: DisconnectTimelineAnchor,
+      divider: TwitchTimelineItem
+    ) => {
+      const normalized = normalizeChannelLogin(login)
+      flushLiveTimelineBatchRef.current(normalized)
+
+      updateRoom(normalized, (room) => {
+        const merged = mergeReconnectGapTimeline({
+          existingTimeline: room.timeline,
+          fetchedMessages: [],
+          anchor: {
+            ...anchor,
+            lastLiveMessageId: anchor.lastLiveMessageId ?? "__disconnect__",
+          },
+          limit: liveMessageLimitRef.current,
+          createGapDivider: () => divider,
+        })
+
+        if (merged.timeline === room.timeline) {
+          return room
+        }
+
+        return {
+          ...room,
+          timeline: merged.timeline,
+        }
+      })
+    },
+    [updateRoom]
+  )
+
   const clearHistoricalTimeline = React.useCallback(
     (login?: string) => {
       const clearRoom = (room: TwitchChatRoomState): TwitchChatRoomState => {
@@ -494,6 +517,7 @@ export function useTimeline({
       const normalized = normalizeChannelLogin(login)
       flushLiveTimelineBatchRef.current(normalized)
       pendingLiveTimelineRef.current.delete(normalized)
+      timelineIndicesRef.current.delete(normalized)
     }
   }, [])
 
@@ -502,6 +526,7 @@ export function useTimeline({
       flushLiveTimelineBatchRef.current(login)
     }
     pendingLiveTimelineRef.current.clear()
+    timelineIndicesRef.current.clear()
   }, [])
 
   const appendSystemMessageToAllRooms = React.useCallback(
@@ -533,6 +558,8 @@ export function useTimeline({
     flushLiveTimelineBatchRef,
     queueLiveRoomTimeline,
     prependHistoricalTimeline,
+    mergeReconnectTimeline,
+    insertDisconnectGapDivider,
     clearHistoricalTimeline,
     appendRoomSystemMessage,
     appendSystemMessageToAllRooms,

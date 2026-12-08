@@ -29,6 +29,11 @@ import {
   type TtsPlaybackContextValue,
   type TtsSessionContextValue,
 } from "@/lib/tts/tts-context"
+import {
+  MAX_BIG_CHAT_PENDING_INGEST,
+  MAX_SMALL_CHAT_PENDING_INGEST,
+  TtsIngestQueue,
+} from "@/lib/tts/ingest-queue"
 import { TtsPlayer } from "@/lib/tts/tts-player"
 import {
   clampTtsSidebarWidth,
@@ -44,7 +49,11 @@ const UI_PREFS_SAVE_DELAY_MS = 250
 const BLOCKED_TOAST_ID = "tts-autoplay-blocked"
 const ERROR_TOAST_ID = "tts-speech-error"
 
-type MessageDeletedDetail = { channelLogin?: unknown; messageId?: unknown }
+type MessageDeletedDetail = {
+  channelLogin?: unknown
+  messageId?: unknown
+  messageIds?: unknown
+}
 
 const PLAYER_CALLBACKS = {
   onBlocked: (resume: () => void) => {
@@ -106,7 +115,18 @@ export function TtsProvider({ children }: { children: React.ReactNode }) {
   )
   const channelRef = React.useRef<string | null>(null)
   const sessionRef = React.useRef(0)
-  const ingestChainRef = useLazyRef<Promise<void>>(() => Promise.resolve())
+  const ingestMessageRef = React.useRef<
+    (item: { message: TwitchChatMessage; session: number }) => Promise<void>
+  >(async () => undefined)
+  const ingestQueueRef = useLazyRef(
+    () =>
+      new TtsIngestQueue<{ message: TwitchChatMessage; session: number }>(
+        (entry) => ingestMessageRef.current(entry),
+        (error: unknown) => {
+          console.error("Failed to queue text-to-speech message", error)
+        }
+      )
+  )
   const deletedIdsRef = useLazyRef(() => new Set<string>())
   const [ui, setUi] = React.useState<TtsUiPrefs>(loadTtsUiPrefs)
   const [player] = React.useState(
@@ -129,11 +149,12 @@ export function TtsProvider({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     channelRef.current = channelLogin
     sessionRef.current += 1
+    ingestQueueRef.current.clear()
     deletedIdsRef.current.clear()
     player.reset()
     saveStoredTtsChannel(channelLogin)
     toast.dismiss(BLOCKED_TOAST_ID)
-  }, [channelLogin, deletedIdsRef, player])
+  }, [channelLogin, deletedIdsRef, ingestQueueRef, player])
 
   const playerState = React.useSyncExternalStore(
     player.subscribe,
@@ -353,42 +374,85 @@ export function TtsProvider({ children }: { children: React.ReactNode }) {
   )
 
   React.useEffect(() => {
+    ingestMessageRef.current = ({ message, session }) =>
+      ingestMessage(message, session)
+  }, [ingestMessage])
+
+  React.useEffect(() => {
     return subscribeToChatMessages((message) => {
       const login = channelRef.current
       if (!login || normalizeChannelLogin(message.channel) !== login) {
         return
       }
 
-      const session = sessionRef.current
-      ingestChainRef.current = ingestChainRef.current
-        .then(() => ingestMessage(message, session))
-        .catch((error: unknown) => {
-          console.error("Failed to queue text-to-speech message", error)
-        })
+      const config = configRef.current
+      const isCommand = parseTtsChatCommand(message.text) !== null
+      if (!isCommand) {
+        const snapshot = player.getSnapshot()
+        if (
+          !snapshot.queueEnabled ||
+          (config.queueMode === "small-chat" &&
+            snapshot.queue.length >= config.maxQueueSize)
+        ) {
+          return
+        }
+      }
+
+      const maxPending =
+        config.queueMode === "big-chat"
+          ? MAX_BIG_CHAT_PENDING_INGEST
+          : Math.min(
+              MAX_SMALL_CHAT_PENDING_INGEST,
+              Math.max(
+                1,
+                config.maxQueueSize - player.getSnapshot().queue.length
+              )
+            )
+
+      ingestQueueRef.current.enqueue(
+        { message, session: sessionRef.current },
+        {
+          isCommand,
+          mode: config.queueMode,
+          maxPending,
+        }
+      )
     })
-  }, [ingestChainRef, ingestMessage, subscribeToChatMessages])
+  }, [ingestQueueRef, player, subscribeToChatMessages])
 
   React.useEffect(() => {
     const handleDeleted = (event: Event) => {
       const detail = (event as CustomEvent<MessageDeletedDetail>).detail
       if (
         !detail ||
-        typeof detail.messageId !== "string" ||
         typeof detail.channelLogin !== "string" ||
         normalizeChannelLogin(detail.channelLogin) !== channelRef.current
       ) {
         return
       }
 
-      const deleted = deletedIdsRef.current
-      deleted.add(detail.messageId)
-      if (deleted.size > MAX_TRACKED_DELETIONS) {
-        const oldest = deleted.values().next().value
-        if (oldest !== undefined) {
-          deleted.delete(oldest)
-        }
+      const ids = Array.isArray(detail.messageIds)
+        ? detail.messageIds.filter(
+            (entry): entry is string => typeof entry === "string"
+          )
+        : typeof detail.messageId === "string"
+          ? [detail.messageId]
+          : []
+      if (ids.length === 0) {
+        return
       }
-      player.remove(detail.messageId)
+
+      const deleted = deletedIdsRef.current
+      for (const messageId of ids) {
+        deleted.add(messageId)
+        if (deleted.size > MAX_TRACKED_DELETIONS) {
+          const oldest = deleted.values().next().value
+          if (oldest !== undefined) {
+            deleted.delete(oldest)
+          }
+        }
+        player.remove(messageId)
+      }
     }
 
     window.addEventListener("peepochat:message-deleted", handleDeleted)

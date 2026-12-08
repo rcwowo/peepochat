@@ -9,6 +9,7 @@ import {
   type TwitchLiveStream,
   type TwitchUser,
 } from "@/lib/twitch/auth/api"
+import { createVisibilityPoller } from "@/lib/net/visibility-poller"
 
 const PLAYER_STREAM_POLL_INTERVAL_MS = 45_000
 
@@ -34,7 +35,8 @@ class PlayerChannelDataEntry {
     loading: true,
   }
   private readonly listeners = new Set<() => void>()
-  private intervalId: number | null = null
+  private poller: ReturnType<typeof createVisibilityPoller> | null = null
+  private profileAbort: AbortController | null = null
   private generation = 0
   private profileError = false
   private streamError = false
@@ -74,20 +76,25 @@ class PlayerChannelDataEntry {
   private start() {
     const generation = ++this.generation
     this.publish({ loading: true })
-    void this.loadProfile(generation)
-    void this.loadStream(generation)
-    this.intervalId = window.setInterval(
-      () => void this.loadStream(generation),
-      PLAYER_STREAM_POLL_INTERVAL_MS
-    )
+    this.profileAbort?.abort()
+    const profileController = new AbortController()
+    this.profileAbort = profileController
+    void this.loadProfile(generation, profileController.signal)
+
+    this.poller?.stop()
+    this.poller = createVisibilityPoller({
+      intervalMs: PLAYER_STREAM_POLL_INTERVAL_MS,
+      run: (signal) => this.loadStream(generation, signal),
+    })
+    this.poller.start()
   }
 
   private stop() {
     this.generation += 1
-    if (this.intervalId !== null) {
-      window.clearInterval(this.intervalId)
-      this.intervalId = null
-    }
+    this.profileAbort?.abort()
+    this.profileAbort = null
+    this.poller?.stop()
+    this.poller = null
   }
 
   get listenerCount() {
@@ -98,14 +105,15 @@ class PlayerChannelDataEntry {
     this.account = account
   }
 
-  private async loadProfile(generation: number) {
+  private async loadProfile(generation: number, signal: AbortSignal) {
     try {
       const [user] = await fetchTwitchUsersByLogin(
         [this.channelLogin],
         this.account.accessToken,
-        this.account.clientId
+        this.account.clientId,
+        { signal }
       )
-      if (generation !== this.generation) {
+      if (generation !== this.generation || signal.aborted) {
         return
       }
 
@@ -118,35 +126,37 @@ class PlayerChannelDataEntry {
       const [channel] = await fetchChannelsByBroadcasterId(
         [user.id],
         this.account.accessToken,
-        this.account.clientId
+        this.account.clientId,
+        { signal }
       )
-      if (generation !== this.generation) {
+      if (generation !== this.generation || signal.aborted) {
         return
       }
 
       this.profileError = false
       this.publish({ user, channel: channel ?? null, loading: false })
     } catch {
-      if (generation === this.generation) {
+      if (generation === this.generation && !signal.aborted) {
         this.profileError = true
         this.publish({ loading: false })
       }
     }
   }
 
-  private async loadStream(generation: number) {
+  private async loadStream(generation: number, signal: AbortSignal) {
     try {
       const [stream] = await fetchLiveStreamsByLogin(
         [this.channelLogin],
         this.account.accessToken,
-        this.account.clientId
+        this.account.clientId,
+        { signal }
       )
-      if (generation === this.generation) {
+      if (generation === this.generation && !signal.aborted) {
         this.streamError = false
         this.publish({ stream: stream ?? null })
       }
     } catch {
-      if (generation === this.generation) {
+      if (generation === this.generation && !signal.aborted) {
         this.streamError = true
         this.publish({})
       }

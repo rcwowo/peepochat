@@ -2,6 +2,7 @@ import { devFetchLogger } from "@/lib/dev-logger"
 import {
   buildThirdPartyEmoteCatalog,
   getThirdPartyEmoteSets,
+  getThirdPartyEmoteSetsWithStatus,
   type EmoteCatalogEntry,
   type ThirdPartyEmoteCatalog,
   type ThirdPartyEmoteSets,
@@ -26,7 +27,10 @@ export {
   clearChannelTwitchEmoteCache,
   clearTwitchEmoteSessionCache,
 } from "@/lib/twitch/emotes/session"
-export { clearBroadcasterProfileCache } from "@/lib/twitch/channel/broadcaster-profiles"
+export {
+  clearBroadcasterProfileCache,
+  clearBroadcasterProfileForRoom,
+} from "@/lib/twitch/channel/broadcaster-profiles"
 import { sortPickerEmotes } from "@/lib/chat/emotes/picker-layout"
 import { EMOTE_PLATFORM_META } from "@/lib/chat/emotes/platform-meta"
 import {
@@ -160,6 +164,7 @@ export type RoomEmoteBundle = {
   composer: ComposerEmoteCatalog
   thirdParty: ThirdPartyEmoteCatalog
   cheermotes: CheermoteCatalog
+  complete: boolean
 }
 
 const roomEmoteBundleCache = new Map<string, RoomEmoteBundle>()
@@ -227,7 +232,12 @@ export async function rebuildRoomThirdPartyEmoteBundle(
     }
   }
 
-  const bundle = { composer, thirdParty, cheermotes: cachedCheermotes }
+  const bundle = {
+    composer,
+    thirdParty,
+    cheermotes: cachedCheermotes,
+    complete: true,
+  }
   for (const key of roomEmoteBundleCache.keys()) {
     if (key.startsWith(`${roomId}:`)) {
       roomEmoteBundleCache.set(key, bundle)
@@ -295,7 +305,9 @@ export async function fetchRoomEmoteBundle(
 
   const promise = buildRoomEmoteBundle(options, onPartial)
     .then((bundle) => {
-      roomEmoteBundleCache.set(key, bundle)
+      if (bundle.complete) {
+        roomEmoteBundleCache.set(key, bundle)
+      }
       devFetchLogger.debugLazy(() => [
         "room-emotes:success",
         {
@@ -303,6 +315,7 @@ export async function fetchRoomEmoteBundle(
           channel: options.channelLogin,
           emoteCount: bundle.composer.byCode.size,
           thirdPartyEmoteCount: bundle.thirdParty.size,
+          complete: bundle.complete,
         },
       ])
       return bundle
@@ -356,7 +369,7 @@ async function buildRoomEmoteBundle(
     }
   }
 
-  const thirdPartyPromise = getThirdPartyEmoteSets(
+  const thirdPartyPromise = getThirdPartyEmoteSetsWithStatus(
     roomId,
     channelLogin,
     (thirdPartySets) => {
@@ -364,30 +377,33 @@ async function buildRoomEmoteBundle(
       thirdPartyBundle = buildThirdPartyRoomEmoteBundle(
         options,
         thirdPartySets,
-        twitchBundle?.cheermotes ?? DEFAULT_CHEERMOTE_CATALOG
+        twitchBundle?.cheermotes ?? DEFAULT_CHEERMOTE_CATALOG,
+        false
       )
       emitPartial()
     }
   )
-    .then((thirdPartySets) => {
+    .then(({ sets: thirdPartySets, complete: thirdPartyComplete }) => {
       thirdPartySetsResult = thirdPartySets
       thirdPartyBundle = buildThirdPartyRoomEmoteBundle(
         options,
         thirdPartySets,
-        twitchBundle?.cheermotes ?? DEFAULT_CHEERMOTE_CATALOG
+        twitchBundle?.cheermotes ?? DEFAULT_CHEERMOTE_CATALOG,
+        thirdPartyComplete
       )
       emitPartial()
-      return thirdPartySets
+      return { sets: thirdPartySets, complete: thirdPartyComplete }
     })
     .catch(() => {
       thirdPartySetsResult = EMPTY_THIRD_PARTY_SETS
       thirdPartyBundle = buildThirdPartyRoomEmoteBundle(
         options,
         EMPTY_THIRD_PARTY_SETS,
-        twitchBundle?.cheermotes ?? DEFAULT_CHEERMOTE_CATALOG
+        twitchBundle?.cheermotes ?? DEFAULT_CHEERMOTE_CATALOG,
+        false
       )
       emitPartial()
-      return EMPTY_THIRD_PARTY_SETS
+      return { sets: EMPTY_THIRD_PARTY_SETS, complete: false }
     })
 
   const twitchPromise = canLoadTwitch
@@ -398,41 +414,52 @@ async function buildRoomEmoteBundle(
           clientId,
           userId,
         }),
-        fetchCheermotes(accessToken!, clientId!, roomId).catch(
-          () => DEFAULT_CHEERMOTE_CATALOG
+        fetchCheermotes(accessToken!, clientId!, roomId).then(
+          (catalog) => ({ ok: true, catalog }),
+          () => ({ ok: false, catalog: DEFAULT_CHEERMOTE_CATALOG })
         ),
       ])
-        .then(async ([twitchEmotes, cheermotes]) => {
+        .then(async ([twitchEmotes, cheermotesResult]) => {
           const built = await buildTwitchRoomEmoteBundle(
             options,
             twitchEmotes,
-            cheermotes
+            cheermotesResult.catalog,
+            twitchEmotes.complete && cheermotesResult.ok
           )
           twitchBundle = built.bundle
           currentChannelProfile = built.currentChannelProfile
           emitPartial()
-          return { twitchEmotes, cheermotes }
+          return {
+            twitchEmotes,
+            cheermotes: cheermotesResult.catalog,
+            complete: twitchEmotes.complete && cheermotesResult.ok,
+          }
         })
         .catch(() => null)
     : Promise.resolve(null)
 
-  const [thirdPartySets, twitchResult] = await Promise.all([
+  const [thirdPartyResult, twitchResult] = await Promise.all([
     thirdPartyPromise,
     twitchPromise,
   ])
+  const { sets: thirdPartySets, complete: thirdPartyComplete } =
+    thirdPartyResult
 
   if (!twitchResult) {
-    return (
-      thirdPartyBundle ??
-      buildThirdPartyRoomEmoteBundle(
-        options,
-        thirdPartySets,
-        DEFAULT_CHEERMOTE_CATALOG
-      )
+    const complete = thirdPartyComplete && !canLoadTwitch
+    const resolvedThirdPartyBundle = thirdPartyBundle as RoomEmoteBundle | null
+    if (resolvedThirdPartyBundle) {
+      return { ...resolvedThirdPartyBundle, complete }
+    }
+    return buildThirdPartyRoomEmoteBundle(
+      options,
+      thirdPartySets,
+      DEFAULT_CHEERMOTE_CATALOG,
+      complete
     )
   }
 
-  const { twitchEmotes, cheermotes } = twitchResult
+  const { twitchEmotes, cheermotes, complete: twitchComplete } = twitchResult
   const thirdParty = buildThirdPartyEmoteCatalog(thirdPartySets)
 
   const {
@@ -472,13 +499,19 @@ async function buildRoomEmoteBundle(
     currentChannelProfile: profiles.get(roomId),
   })
 
-  return { composer, thirdParty, cheermotes }
+  return {
+    composer,
+    thirdParty,
+    cheermotes,
+    complete: thirdPartyComplete && twitchComplete,
+  }
 }
 
 async function buildTwitchRoomEmoteBundle(
   options: ComposerEmoteLoadOptions,
   twitchEmotes: Awaited<ReturnType<typeof loadTwitchEmotesForComposer>>,
-  cheermotes: CheermoteCatalog
+  cheermotes: CheermoteCatalog,
+  complete: boolean
 ): Promise<{
   bundle: RoomEmoteBundle
   currentChannelProfile?: TwitchUser
@@ -528,6 +561,7 @@ async function buildTwitchRoomEmoteBundle(
       composer,
       thirdParty: buildThirdPartyEmoteCatalog(EMPTY_THIRD_PARTY_SETS),
       cheermotes,
+      complete,
     },
     currentChannelProfile,
   }
@@ -536,7 +570,8 @@ async function buildTwitchRoomEmoteBundle(
 function buildThirdPartyRoomEmoteBundle(
   options: ComposerEmoteLoadOptions,
   thirdPartySets: ThirdPartyEmoteSets,
-  cheermotes: CheermoteCatalog
+  cheermotes: CheermoteCatalog,
+  complete: boolean
 ): RoomEmoteBundle {
   const { channelLogin, roomId } = options
   const channelHint = (options.channelHints ?? []).find(
@@ -567,6 +602,7 @@ function buildThirdPartyRoomEmoteBundle(
     composer,
     thirdParty: buildThirdPartyEmoteCatalog(thirdPartySets),
     cheermotes,
+    complete,
   }
 }
 
@@ -591,6 +627,7 @@ function mergeRoomEmoteBundles(
     composer,
     thirdParty: buildThirdPartyEmoteCatalog(thirdPartySets),
     cheermotes: twitchBundle.cheermotes,
+    complete: false,
   }
 }
 

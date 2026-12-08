@@ -2,15 +2,50 @@ import { fetchTwitchUsersByLogin } from "@/lib/twitch/auth/api"
 
 const AVATAR_FLUSH_MS = 32
 const AVATAR_CHUNK_SIZE = 100
+export const AVATAR_NEGATIVE_TTL_MS = 60_000
 
 const avatarCache = new Map<string, string | null>()
+const avatarFailedAt = new Map<string, number>()
 const avatarInflight = new Map<string, Promise<string | null>>()
 const queuedLogins = new Set<string>()
 const queuedResolvers = new Map<string, Array<(url: string | null) => void>>()
 
 let flushTimer: ReturnType<typeof setTimeout> | null = null
 let queuedAuth: { accessToken: string; clientId: string } | null = null
+let cacheGeneration = 0
 const listeners = new Set<() => void>()
+
+function isActiveAvatarFailure(key: string): boolean {
+  const failedAt = avatarFailedAt.get(key)
+  if (failedAt === undefined) {
+    return false
+  }
+  if (Date.now() - failedAt < AVATAR_NEGATIVE_TTL_MS) {
+    return true
+  }
+  avatarFailedAt.delete(key)
+  return false
+}
+
+export function clearUserAvatarCache() {
+  cacheGeneration += 1
+  if (flushTimer !== null) {
+    clearTimeout(flushTimer)
+    flushTimer = null
+  }
+  avatarCache.clear()
+  avatarFailedAt.clear()
+  avatarInflight.clear()
+  queuedLogins.clear()
+  queuedAuth = null
+  for (const waiters of queuedResolvers.values()) {
+    for (const resolve of waiters) {
+      resolve(null)
+    }
+  }
+  queuedResolvers.clear()
+  notifyListeners()
+}
 
 function notifyListeners() {
   for (const listener of listeners) {
@@ -32,7 +67,13 @@ export function getCachedUserAvatarUrl(
   if (!key) {
     return null
   }
-  return avatarCache.has(key) ? avatarCache.get(key) : undefined
+  if (avatarCache.has(key)) {
+    return avatarCache.get(key)
+  }
+  if (isActiveAvatarFailure(key)) {
+    return null
+  }
+  return undefined
 }
 
 export function fetchUserAvatarUrl(
@@ -47,6 +88,10 @@ export function fetchUserAvatarUrl(
 
   if (avatarCache.has(key)) {
     return Promise.resolve(avatarCache.get(key) ?? null)
+  }
+
+  if (isActiveAvatarFailure(key)) {
+    return Promise.resolve(null)
   }
 
   const existing = avatarInflight.get(key)
@@ -74,6 +119,7 @@ export function fetchUserAvatarUrl(
 
 async function flushQueuedAvatars() {
   flushTimer = null
+  const generation = cacheGeneration
   const auth = queuedAuth
   const logins = [...queuedLogins]
   queuedLogins.clear()
@@ -93,6 +139,10 @@ async function flushQueuedAvatars() {
       fetchTwitchUsersByLogin(chunk, auth.accessToken, auth.clientId)
     )
   )
+
+  if (generation !== cacheGeneration) {
+    return
+  }
 
   results.forEach((result, index) => {
     const chunk = chunks[index] ?? []
@@ -117,6 +167,7 @@ async function flushQueuedAvatars() {
 }
 
 function settleAvatar(login: string, url: string | null) {
+  avatarFailedAt.delete(login)
   avatarCache.set(login, url)
   avatarInflight.delete(login)
   const waiters = queuedResolvers.get(login)
@@ -130,13 +181,14 @@ function settleAvatar(login: string, url: string | null) {
 }
 
 function failAvatar(login: string) {
+  avatarFailedAt.set(login, Date.now())
   avatarInflight.delete(login)
   const waiters = queuedResolvers.get(login)
   queuedResolvers.delete(login)
-  if (!waiters) {
-    return
+  if (waiters) {
+    for (const resolve of waiters) {
+      resolve(null)
+    }
   }
-  for (const resolve of waiters) {
-    resolve(null)
-  }
+  notifyListeners()
 }

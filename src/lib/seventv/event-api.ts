@@ -4,6 +4,8 @@
  * https://github.com/SevenTV/Extension/blob/master/src/worker/worker.events.ts
  */
 
+import { computeReconnectDelayMs } from "@/lib/net/reconnect-backoff"
+
 const SEVENTV_EVENT_API_URL = "wss://events.7tv.io/v3"
 
 const Opcode = {
@@ -20,9 +22,23 @@ const Opcode = {
 } as const
 
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000
-const HEARTBEAT_TIMEOUT_MULTIPLIER = 3
+const HEARTBEAT_TIMEOUT_MULTIPLIER = 1.5
+const HEARTBEAT_TIMEOUT_GRACE_MS = 5_000
+const HEARTBEAT_CHECK_MAX_INTERVAL_MS = 5_000
+const HELLO_TIMEOUT_MS = 10_000
+const STABLE_CONNECTION_MS = 10_000
 const RECONNECT_MIN_MS = 1_000
 const RECONNECT_MAX_MS = 120_000
+const MIN_IMMEDIATE_RECONNECT_GAP_MS = 1_000
+
+export type SevenTvEventApiOptions = {
+  helloTimeoutMs?: number
+  stableConnectionMs?: number
+  reconnectMinMs?: number
+  reconnectMaxMs?: number
+  random?: () => number
+  now?: () => number
+}
 
 export type SevenTvActiveEmote = {
   id: string
@@ -129,18 +145,36 @@ function parseActiveEmote(value: unknown): SevenTvActiveEmote | null {
 }
 
 export class SevenTvEventApi {
+  private readonly helloTimeoutMs: number
+  private readonly stableConnectionMs: number
+  private readonly reconnectMinMs: number
+  private readonly reconnectMaxMs: number
+  private readonly random: () => number
+  private readonly now: () => number
   private socket: WebSocket | null = null
   private readonly desired = new Map<string, DesiredSubscription>()
   private handlers: SevenTvEventApiHandlers = {}
   private heartbeatIntervalMs = DEFAULT_HEARTBEAT_INTERVAL_MS
   private lastHeartbeatAt = 0
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
+  private helloTimer: ReturnType<typeof setTimeout> | null = null
+  private stableConnectionTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectAttempt = 0
+  private lastImmediateReconnectAt = 0
   private shouldReconnect = false
   private connectGeneration = 0
   private sessionReady = false
   private sessionId = ""
+
+  constructor(options: SevenTvEventApiOptions = {}) {
+    this.helloTimeoutMs = options.helloTimeoutMs ?? HELLO_TIMEOUT_MS
+    this.stableConnectionMs = options.stableConnectionMs ?? STABLE_CONNECTION_MS
+    this.reconnectMinMs = options.reconnectMinMs ?? RECONNECT_MIN_MS
+    this.reconnectMaxMs = options.reconnectMaxMs ?? RECONNECT_MAX_MS
+    this.random = options.random ?? Math.random
+    this.now = options.now ?? (() => Date.now())
+  }
 
   setHandlers(handlers: SevenTvEventApiHandlers) {
     this.handlers = handlers
@@ -199,10 +233,13 @@ export class SevenTvEventApi {
   disconnect() {
     this.shouldReconnect = false
     this.reconnectAttempt = 0
+    this.lastImmediateReconnectAt = 0
     this.connectGeneration += 1
     this.sessionReady = false
     this.sessionId = ""
     this.clearReconnectTimer()
+    this.clearHelloTimer()
+    this.clearStableConnectionTimer()
     this.clearHeartbeatTimer()
     this.desired.clear()
 
@@ -211,6 +248,25 @@ export class SevenTvEventApi {
     if (socket && socket.readyState < WebSocket.CLOSING) {
       socket.close(1000)
     }
+  }
+
+  reconnectIfNeeded() {
+    if (!this.shouldReconnect || this.desired.size === 0) {
+      return
+    }
+    if (this.socket && this.socket.readyState <= WebSocket.OPEN) {
+      return
+    }
+    const now = this.now()
+    if (
+      this.lastImmediateReconnectAt > 0 &&
+      now - this.lastImmediateReconnectAt < MIN_IMMEDIATE_RECONNECT_GAP_MS
+    ) {
+      return
+    }
+    this.lastImmediateReconnectAt = now
+    this.clearReconnectTimer()
+    this.openSocket()
   }
 
   private retain(type: SubscriptionType, condition: SubscriptionCondition) {
@@ -259,6 +315,8 @@ export class SevenTvEventApi {
 
   private openSocket() {
     this.clearReconnectTimer()
+    this.clearHelloTimer()
+    this.clearStableConnectionTimer()
     this.clearHeartbeatTimer()
     this.sessionReady = false
 
@@ -277,14 +335,15 @@ export class SevenTvEventApi {
     const generation = ++this.connectGeneration
     const socket = new WebSocket(SEVENTV_EVENT_API_URL)
     this.socket = socket
-    this.lastHeartbeatAt = Date.now()
+    this.lastHeartbeatAt = this.now()
+    this.armHelloTimeout(socket, generation)
 
     socket.onopen = () => {
       if (generation !== this.connectGeneration || this.socket !== socket) {
         return
       }
-      this.reconnectAttempt = 0
-      this.lastHeartbeatAt = Date.now()
+      this.lastHeartbeatAt = this.now()
+      this.armHelloTimeout(socket, generation)
     }
 
     socket.onmessage = (event) => {
@@ -302,6 +361,8 @@ export class SevenTvEventApi {
         this.socket = null
       }
       this.sessionReady = false
+      this.clearHelloTimer()
+      this.clearStableConnectionTimer()
       this.clearHeartbeatTimer()
 
       // 4009 Already Subscribed = client bug; do not tight-loop reconnect.
@@ -372,13 +433,14 @@ export class SevenTvEventApi {
       return
     }
 
+    this.lastHeartbeatAt = this.now()
+
     switch (parsed.op) {
       case Opcode.Hello: {
         this.onHello(parsed.d)
         break
       }
       case Opcode.Heartbeat: {
-        this.lastHeartbeatAt = Date.now()
         break
       }
       case Opcode.Dispatch: {
@@ -412,9 +474,11 @@ export class SevenTvEventApi {
       this.sessionId = asString(data.session_id)
     }
 
+    this.clearHelloTimer()
     this.sessionReady = true
-    this.lastHeartbeatAt = Date.now()
+    this.lastHeartbeatAt = this.now()
     this.startHeartbeatMonitor()
+    this.armStableConnectionReset()
 
     // Fresh session: mark unconfirmed and (re)subscribe. On resume success the
     // server restores subs; we only sync when this is a new session id.
@@ -573,30 +637,81 @@ export class SevenTvEventApi {
 
   private startHeartbeatMonitor() {
     this.clearHeartbeatTimer()
+    const timeoutMs =
+      Math.round(this.heartbeatIntervalMs * HEARTBEAT_TIMEOUT_MULTIPLIER) +
+      HEARTBEAT_TIMEOUT_GRACE_MS
+    const checkIntervalMs = Math.min(
+      HEARTBEAT_CHECK_MAX_INTERVAL_MS,
+      Math.max(1_000, Math.floor(this.heartbeatIntervalMs / 5))
+    )
     this.heartbeatTimer = setInterval(() => {
-      const elapsed = Date.now() - this.lastHeartbeatAt
-      if (elapsed > this.heartbeatIntervalMs * HEARTBEAT_TIMEOUT_MULTIPLIER) {
+      const elapsed = this.now() - this.lastHeartbeatAt
+      if (elapsed > timeoutMs) {
         this.socket?.close()
       }
-    }, this.heartbeatIntervalMs)
+    }, checkIntervalMs)
+  }
+
+  private armHelloTimeout(socket: WebSocket, generation: number) {
+    this.clearHelloTimer()
+    this.helloTimer = setTimeout(() => {
+      this.helloTimer = null
+      if (generation !== this.connectGeneration || this.socket !== socket) {
+        return
+      }
+      if (this.sessionReady) {
+        return
+      }
+      socket.close()
+    }, this.helloTimeoutMs)
+  }
+
+  private clearHelloTimer() {
+    if (this.helloTimer !== null) {
+      clearTimeout(this.helloTimer)
+      this.helloTimer = null
+    }
+  }
+
+  private armStableConnectionReset() {
+    this.clearStableConnectionTimer()
+    if (this.stableConnectionMs <= 0) {
+      this.reconnectAttempt = 0
+      return
+    }
+    const generation = this.connectGeneration
+    this.stableConnectionTimer = setTimeout(() => {
+      this.stableConnectionTimer = null
+      if (generation === this.connectGeneration && this.sessionReady) {
+        this.reconnectAttempt = 0
+      }
+    }, this.stableConnectionMs)
+  }
+
+  private clearStableConnectionTimer() {
+    if (this.stableConnectionTimer !== null) {
+      clearTimeout(this.stableConnectionTimer)
+      this.stableConnectionTimer = null
+    }
   }
 
   private scheduleReconnect() {
     this.clearReconnectTimer()
     const attempt = this.reconnectAttempt
     this.reconnectAttempt += 1
-    const base = Math.min(
-      RECONNECT_MAX_MS,
-      RECONNECT_MIN_MS * 2 ** Math.min(attempt, 6)
-    )
-    const jitter = Math.floor(Math.random() * 500)
+    const delay = computeReconnectDelayMs({
+      attempt,
+      minMs: this.reconnectMinMs,
+      maxMs: this.reconnectMaxMs,
+      random: this.random,
+    })
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null
       if (!this.shouldReconnect || this.desired.size === 0) {
         return
       }
       this.openSocket()
-    }, base + jitter)
+    }, delay)
   }
 
   private clearHeartbeatTimer() {

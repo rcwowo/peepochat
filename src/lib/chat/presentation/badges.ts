@@ -1,3 +1,4 @@
+import { safeStorage } from "@/lib/peepochat/safe-storage"
 import {
   fetchChannelChatBadges,
   fetchGlobalChatBadges,
@@ -7,8 +8,10 @@ import type { TwitchBadge } from "@/lib/twitch/chat/chat"
 
 const GLOBAL_CACHE_KEY = "peepochat::badges::global"
 const CHANNEL_CACHE_PREFIX = "peepochat::badges::channel::"
+const CHANNEL_CACHE_INDEX_KEY = "peepochat::badges::channel-index"
 const GLOBAL_TTL_MS = 3 * 24 * 60 * 60 * 1000
 const CHANNEL_TTL_MS = 24 * 60 * 60 * 1000
+export const MAX_CACHED_CHANNEL_BADGE_SETS = 40
 
 export type ResolvedChatBadge = {
   id: string
@@ -108,6 +111,7 @@ export async function loadChannelBadgeCatalog(
   if (!force) {
     const cached = readCachedSets(cacheKey, CHANNEL_TTL_MS)
     if (cached) {
+      touchChannelBadgeCacheKey(cacheKey)
       return buildBadgeCatalog(cached)
     }
   }
@@ -117,7 +121,7 @@ export async function loadChannelBadgeCatalog(
     accessToken,
     clientId
   )
-  writeCachedSets(cacheKey, sets)
+  writeChannelCachedSets(cacheKey, sets)
   return buildBadgeCatalog(sets)
 }
 
@@ -125,20 +129,16 @@ function readCachedSets(
   key: string,
   ttlMs: number
 ): TwitchChatBadgeSet[] | null {
-  if (typeof window === "undefined") {
+  const stored = safeStorage.get(key)
+  if (!stored.ok || !stored.value) {
     return null
   }
 
   try {
-    const raw = window.localStorage.getItem(key)
-    if (!raw) {
-      return null
-    }
-
-    const parsed = JSON.parse(raw) as CachedBadgeSets
+    const parsed = JSON.parse(stored.value) as CachedBadgeSets
     const cachedAt = Date.parse(parsed.cachedAt)
     if (Number.isNaN(cachedAt) || Date.now() - cachedAt > ttlMs) {
-      window.localStorage.removeItem(key)
+      safeStorage.remove(key)
       return null
     }
 
@@ -148,15 +148,113 @@ function readCachedSets(
   }
 }
 
-function writeCachedSets(key: string, sets: TwitchChatBadgeSet[]) {
-  if (typeof window === "undefined") {
-    return
+function readChannelCacheIndex(): string[] {
+  const stored = safeStorage.get(CHANNEL_CACHE_INDEX_KEY)
+  if (!stored.ok || !stored.value) {
+    return []
   }
 
+  try {
+    const parsed = JSON.parse(stored.value) as unknown
+    if (!Array.isArray(parsed)) {
+      return []
+    }
+    return parsed.filter(
+      (entry): entry is string =>
+        typeof entry === "string" && entry.startsWith(CHANNEL_CACHE_PREFIX)
+    )
+  } catch {
+    return []
+  }
+}
+
+function readCachedTimestampMs(key: string): number {
+  const stored = safeStorage.get(key)
+  if (!stored.ok || !stored.value) {
+    return 0
+  }
+  try {
+    const parsed = JSON.parse(stored.value) as { cachedAt?: unknown }
+    if (typeof parsed.cachedAt !== "string") {
+      return 0
+    }
+    const time = Date.parse(parsed.cachedAt)
+    return Number.isFinite(time) ? time : 0
+  } catch {
+    return 0
+  }
+}
+
+function reconcileChannelBadgeIndex(
+  activeKey: string,
+  maxEntries: number
+): string[] {
+  const existingKeys = new Set(safeStorage.keys(CHANNEL_CACHE_PREFIX))
+  const indexed = readChannelCacheIndex().filter(
+    (key) => key !== activeKey && existingKeys.has(key)
+  )
+  const indexedSet = new Set(indexed)
+
+  const unindexed = [...existingKeys]
+    .filter((key) => key !== activeKey && !indexedSet.has(key))
+    .sort((a, b) => readCachedTimestampMs(a) - readCachedTimestampMs(b))
+
+  const ordered = [...unindexed, ...indexed, activeKey]
+
+  while (ordered.length > maxEntries) {
+    const oldest = ordered.shift()
+    if (oldest && oldest !== activeKey) {
+      safeStorage.remove(oldest)
+    }
+  }
+
+  safeStorage.set(CHANNEL_CACHE_INDEX_KEY, JSON.stringify(ordered))
+  return ordered
+}
+
+function touchChannelBadgeCacheKey(
+  key: string,
+  maxEntries = MAX_CACHED_CHANNEL_BADGE_SETS
+) {
+  reconcileChannelBadgeIndex(key, maxEntries)
+}
+
+function writeChannelCachedSets(
+  key: string,
+  sets: TwitchChatBadgeSet[],
+  maxEntries = MAX_CACHED_CHANNEL_BADGE_SETS
+) {
+  const payload = JSON.stringify({
+    cachedAt: new Date().toISOString(),
+    sets,
+  } satisfies CachedBadgeSets)
+
+  if (!safeStorage.set(key, payload)) {
+    const existing = reconcileChannelBadgeIndex(
+      key,
+      Math.max(1, maxEntries - 1)
+    )
+    const evictCount = Math.max(1, Math.ceil(existing.length / 2))
+    let evicted = 0
+    for (const candidate of existing) {
+      if (candidate === key) continue
+      safeStorage.remove(candidate)
+      evicted += 1
+      if (evicted >= evictCount) break
+    }
+    if (!safeStorage.set(key, payload)) {
+      return
+    }
+  }
+
+  reconcileChannelBadgeIndex(key, maxEntries)
+}
+
+function writeCachedSets(key: string, sets: TwitchChatBadgeSet[]) {
   const payload: CachedBadgeSets = {
     cachedAt: new Date().toISOString(),
     sets,
   }
 
-  window.localStorage.setItem(key, JSON.stringify(payload))
+  safeStorage.set(key, JSON.stringify(payload))
 }

@@ -84,6 +84,10 @@ function computeAnchorPosition(rect: DOMRect | null): {
   }
 }
 
+function userCardFullKey(target: UserCardTarget): string {
+  return `${userCardTargetKey(target)}\0${normalizeChannelLogin(target.channelLogin ?? "")}`
+}
+
 export function UserCardProvider({
   account,
   channelLogin,
@@ -127,7 +131,37 @@ export function UserCardProvider({
   const activeTriggerRef = React.useRef<HTMLElement | null>(null)
   const panelRef = React.useRef<HTMLDivElement>(null)
   const actionsMenuOpenRef = React.useRef(false)
+  const activeKeyRef = React.useRef<string | null>(null)
+  const keySubscribersRef = React.useRef<Map<string, Set<() => void>> | null>(
+    null
+  )
   const hotkeys = React.useContext(HotkeyRegistryContext)
+
+  const notifyKey = React.useCallback((key: string | null) => {
+    if (!key) {
+      return
+    }
+    const listeners = keySubscribersRef.current?.get(key)
+    if (!listeners) {
+      return
+    }
+    for (const listener of listeners) {
+      listener()
+    }
+  }, [])
+
+  const setActiveOpenKey = React.useCallback(
+    (nextKey: string | null) => {
+      const previousKey = activeKeyRef.current
+      if (previousKey === nextKey) {
+        return
+      }
+      activeKeyRef.current = nextKey
+      notifyKey(previousKey)
+      notifyKey(nextKey)
+    },
+    [notifyKey]
+  )
 
   const resolvedChannelLogin = activeTarget?.channelLogin
     ? normalizeChannelLogin(activeTarget.channelLogin)
@@ -162,40 +196,57 @@ export function UserCardProvider({
   })
 
   const resetUserCardState = React.useCallback(() => {
+    setActiveOpenKey(null)
     setDragOffset({ x: 0, y: 0 })
     setAnchorPosition(null)
     setActiveTarget(null)
     activeTriggerRef.current = null
-  }, [])
+  }, [setActiveOpenKey])
 
   const closeUserCard = React.useCallback(() => {
+    setActiveOpenKey(null)
     setOpen(false)
     resetUserCardState()
-  }, [resetUserCardState])
+  }, [resetUserCardState, setActiveOpenKey])
 
   const openUserCard = React.useCallback(
     (target: UserCardTarget, triggerEl: HTMLElement | null) => {
       const rect = triggerEl?.getBoundingClientRect() ?? null
+      setActiveOpenKey(userCardFullKey(target))
       setActiveTarget(target)
       activeTriggerRef.current = triggerEl
       setAnchorPosition(computeAnchorPosition(rect))
       setDragOffset({ x: 0, y: 0 })
       setOpen(true)
     },
-    []
+    [setActiveOpenKey]
   )
 
-  const isUserCardOpenFor = React.useCallback(
-    (target: UserCardTarget) => {
-      return (
-        open &&
-        activeTarget !== null &&
-        userCardTargetKey(activeTarget) === userCardTargetKey(target) &&
-        normalizeChannelLogin(activeTarget.channelLogin ?? "") ===
-          normalizeChannelLogin(target.channelLogin ?? "")
-      )
+  const isUserCardOpenFor = React.useCallback((target: UserCardTarget) => {
+    return activeKeyRef.current === userCardFullKey(target)
+  }, [])
+
+  const subscribeToTargetOpen = React.useCallback(
+    (target: UserCardTarget, listener: () => void) => {
+      const key = userCardFullKey(target)
+      if (!keySubscribersRef.current) {
+        keySubscribersRef.current = new Map()
+      }
+      const subscribers = keySubscribersRef.current
+      let set = subscribers.get(key)
+      if (!set) {
+        set = new Set()
+        subscribers.set(key, set)
+      }
+      set.add(listener)
+      return () => {
+        set.delete(listener)
+        if (set.size === 0) {
+          subscribers.delete(key)
+        }
+      }
     },
-    [activeTarget, open]
+    []
   )
 
   const toggleUserCard = React.useCallback(
@@ -308,8 +359,15 @@ export function UserCardProvider({
       closeUserCard,
       toggleUserCard,
       isUserCardOpenFor,
+      subscribeToTargetOpen,
     }),
-    [closeUserCard, isUserCardOpenFor, openUserCard, toggleUserCard]
+    [
+      closeUserCard,
+      isUserCardOpenFor,
+      openUserCard,
+      subscribeToTargetOpen,
+      toggleUserCard,
+    ]
   )
 
   return (

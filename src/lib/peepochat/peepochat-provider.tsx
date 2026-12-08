@@ -25,7 +25,10 @@ import {
   addLiveNotification,
   formatLiveNotificationText,
 } from "@/lib/highlights/notification-center"
-import { createNicknameMentionMap } from "@/lib/chat/nicknames"
+import {
+  createNicknameMentionMap,
+  createNicknameStore,
+} from "@/lib/chat/nicknames"
 import { normalizeChannelLogin } from "@/lib/twitch/channel/channel"
 import { EMPTY_WATCH_STATE, watchReducer } from "@/lib/player/watch-state"
 import type { SplitLayoutEdge } from "@/lib/chat/layout/split-layout"
@@ -264,6 +267,20 @@ export function PeepochatProvider({ children }: { children: React.ReactNode }) {
     },
   })
 
+  const {
+    markChannelRead,
+    markSplitRead,
+    handleIncomingMessage,
+    handleHistoricalMessages,
+  } = highlightActivity
+
+  const [nicknameStore] = React.useState(() =>
+    createNicknameStore(config.nicknames.entries)
+  )
+  React.useLayoutEffect(() => {
+    nicknameStore.setEntries(config.nicknames.entries)
+  }, [config.nicknames.entries, nicknameStore])
+
   const chatMessageListenersRef = React.useRef(
     new Set<(message: TwitchChatMessage) => void>()
   )
@@ -280,7 +297,6 @@ export function PeepochatProvider({ children }: { children: React.ReactNode }) {
   )
 
   React.useEffect(() => {
-    const handleIncomingMessage = highlightActivity.handleIncomingMessage
     onChatMessageRef.current = (message) => {
       handleIncomingMessage(message)
       for (const listener of chatMessageListenersRef.current) {
@@ -291,11 +307,11 @@ export function PeepochatProvider({ children }: { children: React.ReactNode }) {
         }
       }
     }
-  }, [highlightActivity.handleIncomingMessage])
+  }, [handleIncomingMessage])
 
   React.useEffect(() => {
-    onHistoricalMessagesRef.current = highlightActivity.handleHistoricalMessages
-  }, [highlightActivity.handleHistoricalMessages])
+    onHistoricalMessagesRef.current = handleHistoricalMessages
+  }, [handleHistoricalMessages])
 
   const { isLive: isChannelLive, getLiveStream } = useStreamLiveStatus({
     channelLogins,
@@ -351,7 +367,7 @@ export function PeepochatProvider({ children }: { children: React.ReactNode }) {
       const split = findSplitContainingChannel(savedSplits, normalized)
 
       if (split) {
-        highlightActivity.markSplitRead(split.id)
+        markSplitRead(split.id)
         updateConfig((current) => ({
           ...current,
           twitch: {
@@ -363,10 +379,16 @@ export function PeepochatProvider({ children }: { children: React.ReactNode }) {
         return
       }
 
-      highlightActivity.markChannelRead(normalized)
+      markChannelRead(normalized)
       setActiveChannelBase(normalized)
     },
-    [highlightActivity, savedSplits, setActiveChannelBase, updateConfig]
+    [
+      markChannelRead,
+      markSplitRead,
+      savedSplits,
+      setActiveChannelBase,
+      updateConfig,
+    ]
   )
 
   React.useEffect(() => {
@@ -376,10 +398,10 @@ export function PeepochatProvider({ children }: { children: React.ReactNode }) {
   const selectSplitWithRead = React.useCallback(
     (splitId: string) => {
       dispatchWatch({ type: "hide" })
-      highlightActivity.markSplitRead(splitId)
+      markSplitRead(splitId)
       selectSplit(splitId)
     },
-    [highlightActivity, selectSplit]
+    [markSplitRead, selectSplit]
   )
 
   const addChannel = React.useCallback(
@@ -466,7 +488,6 @@ export function PeepochatProvider({ children }: { children: React.ReactNode }) {
   }, [playerMode, watchChatLogin, watchFocusedLogin, watchedInstanceCount])
 
   const markReadChatLogin = isPlayerViewActive ? playerChatLogin : null
-  const markChannelRead = highlightActivity.markChannelRead
   React.useEffect(() => {
     if (markReadChatLogin) {
       markChannelRead(markReadChatLogin)
@@ -989,6 +1010,8 @@ export function PeepochatProvider({ children }: { children: React.ReactNode }) {
       loadBadgesForRoom,
       ensureSharedChatSourceProfiles,
       markChatMessageDeleted,
+      subscribeToNickname: nicknameStore.subscribe,
+      getNickname: nicknameStore.getNickname,
     }),
     [
       subscribeToRoom,
@@ -1001,6 +1024,7 @@ export function PeepochatProvider({ children }: { children: React.ReactNode }) {
       loadBadgesForRoom,
       ensureSharedChatSourceProfiles,
       markChatMessageDeleted,
+      nicknameStore,
     ]
   )
 

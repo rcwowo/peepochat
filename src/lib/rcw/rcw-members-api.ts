@@ -1,4 +1,5 @@
 import { devLoggedFetch } from "@/lib/dev-logger"
+import { safeStorage } from "@/lib/peepochat/safe-storage"
 
 const RCW_MEMBERS_BASE_URL = "https://api.rcw.lol/members"
 
@@ -84,20 +85,16 @@ export async function fetchRcwMemberAssignments(
 }
 
 function readCachedPayload<T>(key: string, ttlMs: number): T | null {
-  if (typeof window === "undefined") {
+  const stored = safeStorage.get(key)
+  if (!stored.ok || !stored.value) {
     return null
   }
 
   try {
-    const raw = window.localStorage.getItem(key)
-    if (!raw) {
-      return null
-    }
-
-    const parsed = JSON.parse(raw) as CachedPayload<T>
+    const parsed = JSON.parse(stored.value) as CachedPayload<T>
     const cachedAt = Date.parse(parsed.cachedAt)
     if (Number.isNaN(cachedAt) || Date.now() - cachedAt > ttlMs) {
-      window.localStorage.removeItem(key)
+      safeStorage.remove(key)
       return null
     }
 
@@ -108,14 +105,10 @@ function readCachedPayload<T>(key: string, ttlMs: number): T | null {
 }
 
 function writeCachedPayload<T>(key: string, data: T) {
-  if (typeof window === "undefined") {
-    return
-  }
-
   const payload: CachedPayload<T> = {
     cachedAt: new Date().toISOString(),
     data,
   }
 
-  window.localStorage.setItem(key, JSON.stringify(payload))
+  safeStorage.set(key, JSON.stringify(payload))
 }

@@ -12,6 +12,19 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
+import {
+  DEFAULT_SETTINGS_CATEGORY,
+  preloadSettingsTab,
+} from "@/components/settings/settings-tabs"
+import { preloadIntentProps } from "@/lib/lazy-with-preload"
+import { SettingsDialog } from "@/pages/dashboard-lazy"
+
+function preloadSettings() {
+  return Promise.all([
+    SettingsDialog.preload(),
+    preloadSettingsTab(DEFAULT_SETTINGS_CATEGORY),
+  ])
+}
 
 export function AppHeader({
   onSettingsClick,
@@ -73,6 +86,7 @@ export function AppHeader({
               size="icon-sm"
               className="relative"
               onClick={onSettingsClick}
+              {...preloadIntentProps(preloadSettings)}
               aria-label="Settings"
             >
               <SettingsIcon className="size-4" />

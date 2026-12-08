@@ -17,6 +17,38 @@ const STICK_TO_END_PX = 1
 const LIST_EDGE_PADDING_PX = 4
 const USER_SCROLL_INTENT_PX = 2
 const RESIZE_SCROLL_GUARD_MS = 400
+const ITEM_SIZE_CACHE_PRUNE_SLACK = 128
+
+export function pruneVirtualizerItemSizeCache(
+  cache: Map<string | number | bigint, number>,
+  live: TwitchTimelineItem[],
+  paused: TwitchTimelineItem[] | null,
+  slack = ITEM_SIZE_CACHE_PRUNE_SLACK
+): number {
+  const baseline = Math.max(live.length, paused?.length ?? 0)
+  if (cache.size <= baseline + slack) {
+    return 0
+  }
+
+  const activeKeys = new Set<string | number | bigint>()
+  for (const entry of live) {
+    activeKeys.add(entry.message.id)
+  }
+  if (paused) {
+    for (const entry of paused) {
+      activeKeys.add(entry.message.id)
+    }
+  }
+
+  let pruned = 0
+  for (const key of cache.keys()) {
+    if (!activeKeys.has(key)) {
+      cache.delete(key)
+      pruned += 1
+    }
+  }
+  return pruned
+}
 
 export type ChatScrollLayout = Omit<
   ChatListLayout,
@@ -74,18 +106,98 @@ function remeasureMountedItems(
   }
 }
 
+export function reconcilePausedTimeline<T extends TwitchTimelineItem>(
+  paused: T[],
+  live: T[]
+): T[] {
+  if (paused.length === 0) {
+    return paused
+  }
+
+  const liveById = new Map<string, T>()
+  let liveHasChat = false
+  for (const entry of live) {
+    liveById.set(entry.message.id, entry)
+    if (entry.kind === "chat" || entry.kind === "suspicious") {
+      liveHasChat = true
+    }
+  }
+
+  let firstOverlapPausedIndex = -1
+  let pausedHasChat = false
+  const pausedIds = new Set<string>()
+  for (let index = 0; index < paused.length; index += 1) {
+    const entry = paused[index]!
+    const id = entry.message.id
+    pausedIds.add(id)
+    if (entry.kind === "chat" || entry.kind === "suspicious") {
+      pausedHasChat = true
+    }
+    if (firstOverlapPausedIndex === -1 && liveById.has(id)) {
+      firstOverlapPausedIndex = index
+    }
+  }
+
+  if (firstOverlapPausedIndex === -1) {
+    if (live.length < paused.length || (!liveHasChat && pausedHasChat)) {
+      return []
+    }
+    return paused
+  }
+
+  let lastOverlapLiveIndex = -1
+  for (let index = live.length - 1; index >= 0; index -= 1) {
+    if (pausedIds.has(live[index]!.message.id)) {
+      lastOverlapLiveIndex = index
+      break
+    }
+  }
+  const newTailCount =
+    lastOverlapLiveIndex === -1
+      ? live.length
+      : live.length - 1 - lastOverlapLiveIndex
+  const dropMissingPrefix = newTailCount === 0 || live.length < paused.length
+
+  let changed = false
+  const next: T[] = []
+
+  for (let index = 0; index < paused.length; index += 1) {
+    const entry = paused[index]!
+    const liveEntry = liveById.get(entry.message.id)
+    if (liveEntry !== undefined) {
+      if (liveEntry !== entry) {
+        changed = true
+      }
+      next.push(liveEntry)
+      continue
+    }
+
+    if (index > firstOverlapPausedIndex || dropMissingPrefix) {
+      changed = true
+      continue
+    }
+
+    next.push(entry)
+  }
+
+  return changed ? next : paused
+}
+
 export function useChatScroll<T extends TwitchTimelineItem>({
   timeline,
   channelLogin,
   layout,
+  isActive = true,
 }: {
   timeline: T[]
   channelLogin: string
   layout: ChatScrollLayout
+  isActive?: boolean
 }) {
   const resizeActive = useResizeActivity()
   const chatContainerRef = React.useRef<HTMLDivElement>(null)
   const resizeDirtyRef = React.useRef(false)
+  const wasActiveRef = React.useRef(isActive)
   const isProgrammaticScrollRef = React.useRef(false)
   const ignoreScrollRef = React.useRef(false)
   const isPinnedRef = React.useRef(true)
@@ -93,6 +205,11 @@ export function useChatScroll<T extends TwitchTimelineItem>({
   const isScrollPausedRef = React.useRef(false)
   const programmaticScrollClearRef = React.useRef<number | null>(null)
   const ignoreScrollClearRef = React.useRef<number | null>(null)
+  const pinnedScrollRafRef = React.useRef<number | null>(null)
+  const pendingPinnedScrollBehaviorRef = React.useRef<ScrollBehavior | null>(
+    null
+  )
+  const pinnedScrollNeedsSettleRef = React.useRef(false)
   const pinnedScrollSettleRafRef = React.useRef<number | null>(null)
   const timelineRef = React.useRef(timeline)
   const pendingScrollBehaviorRef = React.useRef<ScrollBehavior | null>(null)
@@ -152,12 +269,29 @@ export function useChatScroll<T extends TwitchTimelineItem>({
     listPaddingStartRef.current = listPaddingStart
   }, [listPaddingStart])
 
-  const displayedTimeline =
+  const reconciledPausedTimeline =
     isScrollPaused &&
     pausedTimeline !== null &&
     pausedForChannel === channelLogin
-      ? pausedTimeline
+      ? reconcilePausedTimeline(pausedTimeline, timeline)
+      : pausedTimeline
+
+  if (
+    isScrollPaused &&
+    pausedTimeline !== null &&
+    pausedForChannel === channelLogin &&
+    reconciledPausedTimeline !== pausedTimeline
+  ) {
+    setPausedTimeline(reconciledPausedTimeline)
+  }
+
+  const displayedTimeline =
+    isScrollPaused &&
+    reconciledPausedTimeline !== null &&
+    pausedForChannel === channelLogin
+      ? reconciledPausedTimeline
       : timeline
+  const hasDisplayedTimeline = displayedTimeline.length > 0
   const displayedTimelineRef = React.useRef(displayedTimeline)
   displayedTimelineRef.current = displayedTimeline
 
@@ -173,6 +307,15 @@ export function useChatScroll<T extends TwitchTimelineItem>({
       window.cancelAnimationFrame(ignoreScrollClearRef.current)
       ignoreScrollClearRef.current = null
     }
+  }, [])
+
+  const clearPinnedScroll = React.useCallback(() => {
+    if (pinnedScrollRafRef.current !== null) {
+      window.cancelAnimationFrame(pinnedScrollRafRef.current)
+      pinnedScrollRafRef.current = null
+    }
+    pendingPinnedScrollBehaviorRef.current = null
+    pinnedScrollNeedsSettleRef.current = false
   }, [])
 
   const clearPinnedScrollSettle = React.useCallback(() => {
@@ -217,6 +360,7 @@ export function useChatScroll<T extends TwitchTimelineItem>({
   )
 
   const pauseForUserScroll = React.useCallback(() => {
+    clearPinnedScroll()
     clearPinnedScrollSettle()
 
     if (isResumeScrollRef.current) {
@@ -235,7 +379,7 @@ export function useChatScroll<T extends TwitchTimelineItem>({
     isScrollPausedRef.current = true
     setIsScrollPaused(true)
     setPausedTimeline((current) => current ?? timelineRef.current)
-  }, [clearPinnedScrollSettle, clearProgrammaticScroll])
+  }, [clearPinnedScroll, clearPinnedScrollSettle, clearProgrammaticScroll])
 
   const scrollToFn = React.useCallback(
     (
@@ -277,7 +421,7 @@ export function useChatScroll<T extends TwitchTimelineItem>({
     overscan: 8,
     paddingStart: listPaddingStart,
     paddingEnd: LIST_EDGE_PADDING_PX,
-    enabled: displayedTimeline.length > 0,
+    enabled: hasDisplayedTimeline,
     useFlushSync: false,
   })
 
@@ -306,6 +450,49 @@ export function useChatScroll<T extends TwitchTimelineItem>({
       })
     })
   }, [clearPinnedScrollSettle, scrollToEnd])
+
+  const schedulePinnedScroll = React.useCallback(
+    (behavior: ScrollBehavior = "auto", settle = behavior === "auto") => {
+      clearPinnedScrollSettle()
+
+      if (
+        pendingPinnedScrollBehaviorRef.current === null ||
+        behavior === "auto"
+      ) {
+        pendingPinnedScrollBehaviorRef.current = behavior
+      }
+      if (settle) {
+        pinnedScrollNeedsSettleRef.current = true
+      }
+
+      if (pinnedScrollRafRef.current !== null) {
+        return
+      }
+
+      pinnedScrollRafRef.current = window.requestAnimationFrame(() => {
+        pinnedScrollRafRef.current = null
+        const resolvedBehavior =
+          pendingPinnedScrollBehaviorRef.current ?? "auto"
+        const shouldSettle = pinnedScrollNeedsSettleRef.current
+        pendingPinnedScrollBehaviorRef.current = null
+        pinnedScrollNeedsSettleRef.current = false
+
+        if (
+          !isPinnedRef.current ||
+          isScrollPausedRef.current ||
+          displayedTimelineRef.current.length === 0
+        ) {
+          return
+        }
+
+        scrollToEnd(resolvedBehavior)
+        if (shouldSettle && resolvedBehavior === "auto") {
+          schedulePinnedScrollSettle()
+        }
+      })
+    },
+    [clearPinnedScrollSettle, schedulePinnedScrollSettle, scrollToEnd]
+  )
 
   const syncListPadding = React.useCallback(() => {
     const chatContainer = chatContainerRef.current
@@ -352,16 +539,15 @@ export function useChatScroll<T extends TwitchTimelineItem>({
       return
     }
 
-    scrollToEnd("auto")
-    schedulePinnedScrollSettle()
-
     if (isScrollPausedRef.current) {
       userPauseIntentRef.current = false
       isScrollPausedRef.current = false
       setIsScrollPaused(false)
       setPausedTimeline(null)
     }
-  }, [schedulePinnedScrollSettle, scrollToEnd])
+
+    schedulePinnedScroll("auto", true)
+  }, [schedulePinnedScroll])
 
   const stickToBottomIfPinnedRef = React.useRef(stickToBottomIfPinned)
   React.useLayoutEffect(() => {
@@ -376,9 +562,15 @@ export function useChatScroll<T extends TwitchTimelineItem>({
     return () => {
       clearProgrammaticScroll()
       clearIgnoreScroll()
+      clearPinnedScroll()
       clearPinnedScrollSettle()
     }
-  }, [clearIgnoreScroll, clearPinnedScrollSettle, clearProgrammaticScroll])
+  }, [
+    clearIgnoreScroll,
+    clearPinnedScroll,
+    clearPinnedScrollSettle,
+    clearProgrammaticScroll,
+  ])
 
   const resumeScroll = React.useCallback(
     (behavior: ScrollBehavior = "smooth") => {
@@ -411,6 +603,7 @@ export function useChatScroll<T extends TwitchTimelineItem>({
         return false
       }
 
+      clearPinnedScroll()
       clearPinnedScrollSettle()
       if (isResumeScrollRef.current) {
         isResumeScrollRef.current = false
@@ -428,7 +621,7 @@ export function useChatScroll<T extends TwitchTimelineItem>({
       setJumpRequestCount((count) => count + 1)
       return true
     },
-    [clearPinnedScrollSettle, clearProgrammaticScroll]
+    [clearPinnedScroll, clearPinnedScrollSettle, clearProgrammaticScroll]
   )
 
   React.useLayoutEffect(() => {
@@ -613,8 +806,8 @@ export function useChatScroll<T extends TwitchTimelineItem>({
     }
   }, [
     clearProgrammaticScroll,
-    displayedTimeline.length,
     finishResumeScroll,
+    hasDisplayedTimeline,
     pauseForUserScroll,
     resumeScroll,
   ])
@@ -629,11 +822,7 @@ export function useChatScroll<T extends TwitchTimelineItem>({
   }, [timeline])
 
   React.useLayoutEffect(() => {
-    if (
-      isScrollPaused ||
-      !isPinnedRef.current ||
-      displayedTimeline.length === 0
-    ) {
+    if (isScrollPaused || !isPinnedRef.current || !hasDisplayedTimeline) {
       return
     }
 
@@ -641,15 +830,11 @@ export function useChatScroll<T extends TwitchTimelineItem>({
 
     const behavior = pendingScrollBehaviorRef.current ?? "auto"
     pendingScrollBehaviorRef.current = null
-    scrollToEnd(behavior)
-    if (behavior === "auto") {
-      schedulePinnedScrollSettle()
-    }
+    schedulePinnedScroll(behavior, behavior === "auto")
   }, [
-    displayedTimeline.length,
+    hasDisplayedTimeline,
     isScrollPaused,
-    schedulePinnedScrollSettle,
-    scrollToEnd,
+    schedulePinnedScroll,
     syncListPadding,
     timelineScrollKey,
   ])
@@ -657,14 +842,14 @@ export function useChatScroll<T extends TwitchTimelineItem>({
   const totalSize = virtualizer.getTotalSize()
 
   React.useLayoutEffect(() => {
-    if (isScrollPaused || displayedTimeline.length === 0) {
+    if (isScrollPaused || !hasDisplayedTimeline) {
       return
     }
 
     syncListPadding()
     stickToBottomIfPinned()
   }, [
-    displayedTimeline.length,
+    hasDisplayedTimeline,
     isScrollPaused,
     listPaddingStart,
     stickToBottomIfPinned,
@@ -674,6 +859,7 @@ export function useChatScroll<T extends TwitchTimelineItem>({
 
   React.useLayoutEffect(() => {
     const viewport = readChatViewport(chatContainerRef.current)
+    lastClientHeightRef.current = viewport.height
     setViewportWidth((current) =>
       current === viewport.width ? current : viewport.width
     )
@@ -683,7 +869,7 @@ export function useChatScroll<T extends TwitchTimelineItem>({
     setFontFamily((current) =>
       current === viewport.fontFamily ? current : viewport.fontFamily
     )
-  }, [displayedTimeline.length])
+  }, [hasDisplayedTimeline])
 
   React.useLayoutEffect(() => {
     const animationFrame = window.requestAnimationFrame(() => {
@@ -732,7 +918,53 @@ export function useChatScroll<T extends TwitchTimelineItem>({
     return () => window.cancelAnimationFrame(animationFrame)
   }, [resizeActive, stickToBottomIfPinned, syncListPadding])
 
+  React.useLayoutEffect(() => {
+    const wasActive = wasActiveRef.current
+    wasActiveRef.current = isActive
+    if (!isActive || wasActive) {
+      return
+    }
+
+    if (resizeDirtyRef.current) {
+      resizeDirtyRef.current = false
+      const viewport = readChatViewport(chatContainerRef.current)
+      setViewportWidth((current) =>
+        current === viewport.width ? current : viewport.width
+      )
+      setViewportHeight((current) =>
+        current === viewport.height ? current : viewport.height
+      )
+      setFontFamily((current) =>
+        current === viewport.fontFamily ? current : viewport.fontFamily
+      )
+    }
+
+    if (!isScrollPausedRef.current && displayedTimelineRef.current.length > 0) {
+      syncListPadding()
+      stickToBottomIfPinned()
+    }
+
+    const animationFrame = window.requestAnimationFrame(() => {
+      remeasureMountedItems(virtualizer)
+      if (
+        !isScrollPausedRef.current &&
+        displayedTimelineRef.current.length > 0
+      ) {
+        syncListPadding()
+        stickToBottomIfPinned()
+      }
+    })
+
+    return () => {
+      window.cancelAnimationFrame(animationFrame)
+    }
+  }, [isActive, stickToBottomIfPinned, syncListPadding, virtualizer])
+
   React.useEffect(() => {
+    if (!isActive) {
+      return
+    }
+
     let animationFrame: number | null = null
     const handleVisibilityChange = () => {
       if (document.visibilityState !== "visible") {
@@ -758,7 +990,7 @@ export function useChatScroll<T extends TwitchTimelineItem>({
         window.cancelAnimationFrame(animationFrame)
       }
     }
-  }, [stickToBottomIfPinned, syncListPadding, virtualizer])
+  }, [isActive, stickToBottomIfPinned, syncListPadding, virtualizer])
 
   const onChatContainerResize = React.useEffectEvent(
     (chatContainer: HTMLDivElement) => {
@@ -769,7 +1001,7 @@ export function useChatScroll<T extends TwitchTimelineItem>({
         userPauseIntentRef.current = false
       }
 
-      if (resizeActive) {
+      if (!isActive || resizeActive) {
         resizeDirtyRef.current = true
         return
       }
@@ -792,14 +1024,24 @@ export function useChatScroll<T extends TwitchTimelineItem>({
   React.useLayoutEffect(() => {
     const chatContainer = chatContainerRef.current
     if (
-      displayedTimeline.length === 0 ||
+      !hasDisplayedTimeline ||
       !chatContainer ||
       typeof ResizeObserver === "undefined"
     ) {
       return
     }
 
+    let lastWidth = chatContainer.clientWidth
+    let lastHeight = chatContainer.clientHeight
+
     const observer = new ResizeObserver(() => {
+      const nextWidth = chatContainer.clientWidth
+      const nextHeight = chatContainer.clientHeight
+      if (nextWidth === lastWidth && nextHeight === lastHeight) {
+        return
+      }
+      lastWidth = nextWidth
+      lastHeight = nextHeight
       onChatContainerResize(chatContainer)
     })
 
@@ -808,7 +1050,19 @@ export function useChatScroll<T extends TwitchTimelineItem>({
     return () => {
       observer.disconnect()
     }
-  }, [displayedTimeline.length])
+  }, [hasDisplayedTimeline])
+
+  React.useEffect(() => {
+    virtualizer.itemSizeCache.clear()
+  }, [channelLogin, virtualizer])
+
+  React.useEffect(() => {
+    pruneVirtualizerItemSizeCache(
+      virtualizer.itemSizeCache,
+      timelineRef.current,
+      isScrollPausedRef.current ? displayedTimelineRef.current : null
+    )
+  }, [timelineScrollKey, virtualizer])
 
   return {
     chatContainerRef,

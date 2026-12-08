@@ -1,4 +1,4 @@
-import { devLoggedFetch } from "@/lib/dev-logger"
+import { helixFetch, parseRetryAfterMs } from "@/lib/twitch/auth/helix-fetch"
 import { TwitchApiError } from "@/lib/twitch/auth/api"
 import type { TwitchEmote, TwitchCheermoteMeta } from "@/lib/twitch/chat/chat"
 
@@ -325,7 +325,7 @@ async function loadCheermotes(
     ? `https://api.twitch.tv/helix/bits/cheermotes?${query}`
     : "https://api.twitch.tv/helix/bits/cheermotes"
 
-  const response = await devLoggedFetch(url, {
+  const response = await helixFetch(url, {
     headers: {
       Authorization: `Bearer ${accessToken}`,
       "Client-Id": clientId,
@@ -335,7 +335,8 @@ async function loadCheermotes(
   if (!response.ok) {
     throw new TwitchApiError(
       "Could not load Twitch cheermotes.",
-      response.status
+      response.status,
+      parseRetryAfterMs(response)
     )
   }
 

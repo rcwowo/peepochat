@@ -34,6 +34,21 @@ export function UserCardPopover({
     context.toggleUserCard(target, triggerRef.current)
   }, [context, target])
 
+  const subscribeOpen = React.useCallback(
+    (onStoreChange: () => void) =>
+      context ? context.subscribeToTargetOpen(target, onStoreChange) : () => {},
+    [context, target]
+  )
+  const getOpenSnapshot = React.useCallback(
+    () => (context ? context.isUserCardOpenFor(target) : false),
+    [context, target]
+  )
+  const open = React.useSyncExternalStore(
+    subscribeOpen,
+    getOpenSnapshot,
+    getOpenSnapshot
+  )
+
   if (!context) {
     return (
       <span
@@ -44,8 +59,6 @@ export function UserCardPopover({
       </span>
     )
   }
-
-  const open = context.isUserCardOpenFor(target)
 
   return (
     <button

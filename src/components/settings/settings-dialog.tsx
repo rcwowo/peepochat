@@ -16,21 +16,14 @@ import {
 import { cn } from "@/lib/utils"
 import { APP_BRANDING } from "@/lib/branding"
 import { getAppVersion } from "@/lib/changelog"
-import { AboutTab } from "@/components/settings/about-tab"
-import { AppearanceTab } from "@/components/settings/appearance-tab"
-import { ChatTab } from "@/components/settings/chat-tab"
-import { ChangelogTab } from "@/components/settings/changelog-tab"
-import { HelpTab } from "@/components/settings/help-tab"
-import { DataManagementTab } from "@/components/settings/data-management-tab"
-import { HighlightsTab } from "@/components/settings/highlights-tab"
-import { UsersTab } from "@/components/settings/users-tab"
-import { PlayerTab } from "@/components/settings/player-tab"
-import { TtsCommandsTab } from "@/components/settings/tts/tts-commands-tab"
+import { Spinner } from "@/components/ui/spinner"
 import { useSpeechAvailability } from "@/hooks/tts/use-browser-voices"
-import { TtsSoundsTab } from "@/components/settings/tts/tts-sounds-tab"
-import { TtsSpeechTab } from "@/components/settings/tts/tts-speech-tab"
-import { TtsVoicesTab } from "@/components/settings/tts/tts-voices-tab"
-import { IS_DEV } from "@/lib/dev/is-dev"
+import {
+  DEFAULT_SETTINGS_CATEGORY,
+  preloadSettingsTab,
+  SETTINGS_TABS,
+} from "@/components/settings/settings-tabs"
+import { preloadIntentProps } from "@/lib/lazy-with-preload"
 import {
   ABOUT_CATEGORY,
   NAV_GROUPS,
@@ -44,12 +37,16 @@ import {
   shouldPreventSettingsDismiss,
 } from "@/lib/settings/settings-portaled-layers"
 
-const DeveloperTab = IS_DEV
-  ? React.lazy(async () => {
-      const module = await import("@/components/settings/developer-tab")
-      return { default: module.DeveloperTab }
-    })
-  : null
+function SettingsTabFallback() {
+  return (
+    <div className="flex min-h-40 items-center justify-center p-6">
+      <Spinner
+        className="size-5 text-muted-foreground"
+        aria-label="Loading settings"
+      />
+    </div>
+  )
+}
 
 export type { SettingsCategory }
 
@@ -60,15 +57,18 @@ function NavRowButton({
   selected,
   disabledReason,
   onSelect,
+  onPreload,
 }: {
   category: SettingsCategoryEntry
   selected: boolean
   disabledReason?: string
   onSelect: () => void
+  onPreload: () => void
 }) {
   return (
     <button
       type="button"
+      {...preloadIntentProps(onPreload)}
       aria-label={
         disabledReason
           ? `${category.label} (${disabledReason})`
@@ -122,6 +122,7 @@ function BrandFooter({
   return (
     <button
       type="button"
+      {...preloadIntentProps(() => preloadSettingsTab("about"))}
       aria-label={`About ${APP_BRANDING.title}`}
       aria-current={active ? "page" : undefined}
       onClick={onOpenAbout}
@@ -156,8 +157,9 @@ export function SettingsDialog({
   onOpenChange: (open: boolean) => void
   initialCategory?: SettingsCategory
 }) {
-  const [activeCategory, setActiveCategory] =
-    React.useState<SettingsCategory>("appearance")
+  const [activeCategory, setActiveCategory] = React.useState<SettingsCategory>(
+    DEFAULT_SETTINGS_CATEGORY
+  )
   const [openSnapshot, setOpenSnapshot] = React.useState({
     open,
     initialCategory,
@@ -176,7 +178,7 @@ export function SettingsDialog({
   }
 
   if (ttsUnavailable && TTS_CATEGORY_IDS.has(activeCategory)) {
-    setActiveCategory("appearance")
+    setActiveCategory(DEFAULT_SETTINGS_CATEGORY)
   }
 
   React.useEffect(() => {
@@ -194,6 +196,8 @@ export function SettingsDialog({
   const handleSelect = (category: SettingsCategoryEntry) => {
     setActiveCategory(category.id)
   }
+
+  const ActiveTab = SETTINGS_TABS[activeCategory]
 
   const activeEntry =
     [
@@ -299,6 +303,7 @@ export function SettingsDialog({
                               : undefined
                           }
                           onSelect={() => handleSelect(category)}
+                          onPreload={() => preloadSettingsTab(category.id)}
                         />
                       ))}
                     </div>
@@ -346,24 +351,9 @@ export function SettingsDialog({
                 key={activeCategory}
                 className="mx-auto w-full max-w-4xl animate-in duration-150 fade-in-0 slide-in-from-bottom-1 motion-reduce:animate-none"
               >
-                {activeCategory === "appearance" && <AppearanceTab />}
-                {activeCategory === "chat" && <ChatTab />}
-                {activeCategory === "users" && <UsersTab />}
-                {activeCategory === "player" && <PlayerTab />}
-                {activeCategory === "highlights" && <HighlightsTab />}
-                {activeCategory === "data" && <DataManagementTab />}
-                {activeCategory === "tts-speech" && <TtsSpeechTab />}
-                {activeCategory === "tts-voices" && <TtsVoicesTab />}
-                {activeCategory === "tts-sounds" && <TtsSoundsTab />}
-                {activeCategory === "tts-commands" && <TtsCommandsTab />}
-                {activeCategory === "changelog" && <ChangelogTab />}
-                {activeCategory === "help" && <HelpTab />}
-                {activeCategory === "about" && <AboutTab />}
-                {IS_DEV && activeCategory === "developer" && DeveloperTab ? (
-                  <React.Suspense fallback={null}>
-                    <DeveloperTab />
-                  </React.Suspense>
-                ) : null}
+                <React.Suspense fallback={<SettingsTabFallback />}>
+                  {ActiveTab ? <ActiveTab /> : null}
+                </React.Suspense>
               </div>
             </div>
           </div>

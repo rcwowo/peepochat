@@ -79,6 +79,8 @@ export function useSevenTvLiveUpdates({
 
   const enabledRef = React.useRef(false)
   const subscribedRoomsRef = React.useRef(new Map<string, string>())
+  const latestSetChangeSeqRef = React.useRef(new Map<string, number>())
+  const latestPublishSeqRef = React.useRef(new Map<string, number>())
   const appendRoomSystemMessageRef = React.useRef(appendRoomSystemMessage)
   const rehydrateRoomTimelineRef = React.useRef(rehydrateRoomTimeline)
 
@@ -105,7 +107,10 @@ export function useSevenTvLiveUpdates({
   const publishRoomCatalog = React.useCallback(
     async (roomId: string) => {
       const login = findLoginForRoomId(roomId)
-      if (!login) return
+      if (!login) return false
+
+      const publishSeq = (latestPublishSeqRef.current.get(roomId) ?? 0) + 1
+      latestPublishSeqRef.current.set(roomId, publishSeq)
 
       const existingComposer =
         composerCatalogsRef.current.get(roomId) ?? createEmptyComposerCatalog()
@@ -116,13 +121,23 @@ export function useSevenTvLiveUpdates({
         existingComposer
       )
 
+      if (
+        latestPublishSeqRef.current.get(roomId) !== publishSeq ||
+        findLoginForRoomId(roomId) !== login
+      ) {
+        return false
+      }
+
       applyRoomEmoteBundle(roomId, bundle)
       rehydrateRoomTimelineRef.current(login, roomId)
+      return true
     },
     [applyRoomEmoteBundle, composerCatalogsRef, findLoginForRoomId]
   )
 
   const unsubscribeRoom = React.useCallback((roomId: string) => {
+    latestSetChangeSeqRef.current.delete(roomId)
+    latestPublishSeqRef.current.delete(roomId)
     const api = getSevenTvEventApi()
     const signature = subscribedRoomsRef.current.get(roomId)
     if (!signature) return
@@ -269,14 +284,23 @@ export function useSevenTvLiveUpdates({
         const login = findLoginForRoomId(roomId)
         if (!login) continue
 
+        const requestSeq = (latestSetChangeSeqRef.current.get(roomId) ?? 0) + 1
+        latestSetChangeSeqRef.current.set(roomId, requestSeq)
+        const isCurrentRequest = () =>
+          enabledRef.current &&
+          latestSetChangeSeqRef.current.get(roomId) === requestSeq &&
+          findLoginForRoomId(roomId) === login
+
         void replaceSevenTvChannelEmotesFromSet(roomId, event.emoteSetId)
           .then((result) => {
-            if (!result) return null
+            if (!result || !isCurrentRequest()) return null
             subscribeRoom(roomId)
-            return publishRoomCatalog(roomId).then(() => result)
+            return publishRoomCatalog(roomId).then((published) =>
+              published && isCurrentRequest() ? result : null
+            )
           })
           .then((result) => {
-            if (!result) return
+            if (!result || !isCurrentRequest()) return
             appendRoomSystemMessageRef.current(
               login,
               createLiveUpdateSystemMessage(
@@ -286,9 +310,7 @@ export function useSevenTvLiveUpdates({
               )
             )
           })
-          .catch(() => {
-            // Keep the previous set if the replacement fetch fails.
-          })
+          .catch(() => {})
       }
     },
     [findLoginForRoomId, publishRoomCatalog, subscribeRoom]
@@ -308,16 +330,41 @@ export function useSevenTvLiveUpdates({
   React.useEffect(() => {
     const api = getSevenTvEventApi()
     const subscribedRooms = subscribedRoomsRef.current
+    const latestSetChangeSeq = latestSetChangeSeqRef.current
+    const latestPublishSeq = latestPublishSeqRef.current
     api.setHandlers({
       onEmoteSetUpdate: (event) => handleEmoteSetUpdateRef.current(event),
       onUserEmoteSetChange: (event) =>
         handleUserEmoteSetChangeRef.current(event),
     })
 
+    const handleResume = () => {
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden"
+      ) {
+        return
+      }
+      if (enabledRef.current && subscribedRooms.size > 0) {
+        api.reconnectIfNeeded()
+      }
+    }
+
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", handleResume)
+      document.addEventListener("visibilitychange", handleResume)
+    }
+
     return () => {
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", handleResume)
+        document.removeEventListener("visibilitychange", handleResume)
+      }
       api.setHandlers({})
       api.disconnect()
       subscribedRooms.clear()
+      latestSetChangeSeq.clear()
+      latestPublishSeq.clear()
     }
   }, [])
 

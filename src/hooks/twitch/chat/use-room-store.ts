@@ -39,9 +39,13 @@ export function applyEnsureRooms(
 export function applyRoomUpdate(
   current: Record<string, TwitchChatRoomState>,
   login: string,
-  updater: (room: TwitchChatRoomState) => TwitchChatRoomState
+  updater: (room: TwitchChatRoomState) => TwitchChatRoomState,
+  options?: { createIfMissing?: boolean }
 ): Record<string, TwitchChatRoomState> {
   const existing = current[login]
+  if (!existing && options?.createIfMissing === false) {
+    return current
+  }
   const room = existing ?? createEmptyRoom(login)
   const nextRoom = updater(room)
   if (nextRoom === room && existing) {
@@ -58,6 +62,36 @@ export function computeRoomIdsKey(
     .sort()
     .map((login) => `${login}:${rooms[login]?.roomId?.trim() ?? ""}`)
     .join("|")
+}
+
+export function haveRoomIdsChanged(
+  current: Record<string, TwitchChatRoomState>,
+  next: Record<string, TwitchChatRoomState>
+): boolean {
+  let currentCount = 0
+  for (const login in current) {
+    currentCount += 1
+    const nextRoom = next[login]
+    if (!nextRoom) {
+      return true
+    }
+    const currentRoom = current[login]
+    if (
+      currentRoom !== nextRoom &&
+      (currentRoom?.roomId?.trim() ?? "") !== (nextRoom.roomId?.trim() ?? "")
+    ) {
+      return true
+    }
+  }
+
+  let nextCount = 0
+  for (const login in next) {
+    if (login) {
+      nextCount += 1
+    }
+  }
+
+  return currentCount !== nextCount
 }
 
 export function useRoomStore() {
@@ -139,11 +173,13 @@ export function useRoomStore() {
       roomsRef.current = next
       scheduleRoomSubscriberNotifications()
 
-      const nextRoomIdsKey = computeRoomIdsKey(next)
-      if (nextRoomIdsKey !== roomIdsKeyRef.current) {
-        roomIdsKeyRef.current = nextRoomIdsKey
-        for (const listener of roomIdListenersRef.current!) {
-          listener()
+      if (haveRoomIdsChanged(current, next)) {
+        const nextRoomIdsKey = computeRoomIdsKey(next)
+        if (nextRoomIdsKey !== roomIdsKeyRef.current) {
+          roomIdsKeyRef.current = nextRoomIdsKey
+          for (const listener of roomIdListenersRef.current!) {
+            listener()
+          }
         }
       }
     },
@@ -189,6 +225,20 @@ export function useRoomStore() {
     ) => {
       commitRooms((current) =>
         applyRoomUpdate(current, normalizeChannelLogin(login), updater)
+      )
+    },
+    [commitRooms]
+  )
+
+  const updateExistingRoom = React.useCallback(
+    (
+      login: string,
+      updater: (room: TwitchChatRoomState) => TwitchChatRoomState
+    ) => {
+      commitRooms((current) =>
+        applyRoomUpdate(current, normalizeChannelLogin(login), updater, {
+          createIfMissing: false,
+        })
       )
     },
     [commitRooms]
@@ -254,6 +304,7 @@ export function useRoomStore() {
     roomsRef,
     commitRooms,
     updateRoom,
+    updateExistingRoom,
     subscribeToRoom,
     subscribeToRoomIds,
     getRoomIdsKey,

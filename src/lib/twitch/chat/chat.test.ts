@@ -610,8 +610,14 @@ class FakeWebSocket {
     this.sent.push(data)
   }
 
-  close() {
+  close(code = 1000, reason = "") {
+    if (this.readyState === FakeWebSocket.CLOSED) {
+      return
+    }
     this.readyState = FakeWebSocket.CLOSED
+    for (const listener of this.listeners.get("close") ?? []) {
+      listener({ code, reason })
+    }
   }
 
   receive(...lines: string[]) {
@@ -985,5 +991,329 @@ describe("TwitchChatClient line handling", () => {
 
     expect(eventsOfType("connected")).toEqual([])
     expect(eventsOfType("message")[0].message.text).toBe("001 hi")
+  })
+})
+
+describe("TwitchChatClient join pacing and join/part races", () => {
+  const originalWebSocket = globalThis.WebSocket
+
+  afterEach(() => {
+    globalThis.WebSocket = originalWebSocket
+  })
+
+  function wait(ms: number) {
+    return new Promise((resolve) => setTimeout(resolve, ms))
+  }
+
+  test("paces read JOINs and starts ack timeouts when JOIN is sent rather than queued", async () => {
+    FakeWebSocket.instances = []
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
+
+    const events: TwitchChatEvent[] = []
+    const client = new TwitchChatClient((event) => events.push(event), "read", {
+      joinBucketCapacity: 2,
+      joinBucketWindowMs: 50,
+      joinAckTimeoutMs: 35,
+      joinMaxRetries: 1,
+    })
+
+    try {
+      client.setChannels(["alpha", "beta", "gamma"])
+      const socket = FakeWebSocket.instances[0]
+      socket.receive(":tmi.twitch.tv 001 justinfan1 :Welcome, GLHF!")
+
+      expect(socket.sent.filter((line) => line.startsWith("JOIN "))).toEqual([
+        "JOIN #alpha",
+        "JOIN #beta",
+      ])
+
+      socket.receive(
+        ":justinfan1!justinfan1@justinfan1.tmi.twitch.tv JOIN #alpha",
+        ":justinfan1!justinfan1@justinfan1.tmi.twitch.tv JOIN #beta"
+      )
+
+      await wait(40)
+      expect(
+        events.filter((event) => event.type === "channel-join-failed")
+      ).toEqual([])
+
+      await wait(25)
+      expect(socket.sent.filter((line) => line === "JOIN #gamma")).toHaveLength(
+        1
+      )
+      expect(
+        events.filter((event) => event.type === "channel-join-failed")
+      ).toEqual([])
+
+      await wait(120)
+      expect(
+        socket.sent.filter((line) => line === "JOIN #gamma").length
+      ).toBeGreaterThanOrEqual(2)
+      expect(
+        events.filter((event) => event.type === "channel-join-failed")
+      ).toEqual([{ type: "channel-join-failed", channel: "gamma" }])
+    } finally {
+      client.close()
+    }
+  })
+
+  test("paces probeSendStatus JOINs on send sockets and parts after USERSTATE", async () => {
+    FakeWebSocket.instances = []
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
+
+    const events: TwitchChatEvent[] = []
+    const client = new TwitchChatClient((event) => events.push(event), "send", {
+      joinBucketCapacity: 2,
+      joinBucketWindowMs: 45,
+      joinAckTimeoutMs: 100,
+    })
+
+    try {
+      client.openSendSession({ accessToken: "tok", nick: "me" })
+      const socket = FakeWebSocket.instances[0]
+      socket.receive(":tmi.twitch.tv 001 me :Welcome, GLHF!")
+
+      client.probeSendStatus(["one", "two", "three"])
+
+      expect(socket.sent.filter((line) => line.startsWith("JOIN "))).toEqual([
+        "JOIN #one",
+        "JOIN #two",
+      ])
+
+      socket.receive(
+        ":me!me@me.tmi.twitch.tv JOIN #one",
+        "@badges=;color=;display-name=Me;mod=0;subscriber=0 :tmi.twitch.tv USERSTATE #one"
+      )
+      expect(socket.sent).toContain("PART #one")
+
+      await wait(60)
+      expect(socket.sent).toContain("JOIN #three")
+    } finally {
+      client.close()
+    }
+  })
+
+  test("handles A -> B -> A race by PARTing pending B and ignoring late B echoes", () => {
+    FakeWebSocket.instances = []
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
+
+    const events: TwitchChatEvent[] = []
+    const client = new TwitchChatClient((event) => events.push(event), "read", {
+      joinBucketCapacity: 15,
+      joinBucketWindowMs: 10_000,
+      joinAckTimeoutMs: 5_000,
+    })
+
+    try {
+      client.setChannels(["a"])
+      const socket = FakeWebSocket.instances[0]
+      socket.receive(
+        ":tmi.twitch.tv 001 justinfan1 :Welcome, GLHF!",
+        ":justinfan1!justinfan1@justinfan1.tmi.twitch.tv JOIN #a"
+      )
+
+      client.setChannels(["b"])
+      expect(socket.sent).toContain("PART #a")
+      expect(socket.sent).toContain("JOIN #b")
+
+      client.setChannels(["a"])
+      expect(socket.sent).toContain("PART #b")
+
+      const joinedBefore = events.filter(
+        (event) => event.type === "channel-joined"
+      ).length
+      socket.receive(
+        ":justinfan1!justinfan1@justinfan1.tmi.twitch.tv JOIN #b",
+        "@room-id=999 :tmi.twitch.tv ROOMSTATE #b",
+        "@id=1;room-id=999 :u!u@u.tmi.twitch.tv PRIVMSG #b :stale"
+      )
+
+      expect(
+        events.filter((event) => event.type === "channel-joined")
+      ).toHaveLength(joinedBefore)
+      expect(events.filter((event) => event.type === "room-state")).toEqual([])
+      expect(events.filter((event) => event.type === "message")).toEqual([])
+      expect(
+        socket.sent.filter((line) => line === "PART #b").length
+      ).toBeGreaterThanOrEqual(2)
+    } finally {
+      client.close()
+    }
+  })
+
+  test("handles RECONNECT command by reconnecting promptly", async () => {
+    FakeWebSocket.instances = []
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
+
+    const events: TwitchChatEvent[] = []
+    const client = new TwitchChatClient((event) => events.push(event), "read", {
+      reconnectDelayMs: 5_000,
+      random: () => 0,
+    })
+
+    try {
+      client.setChannels(["alpha"])
+      const first = FakeWebSocket.instances[0]
+      first.receive(":tmi.twitch.tv 001 justinfan1 :Welcome, GLHF!")
+      first.receive(":tmi.twitch.tv RECONNECT")
+
+      expect(
+        events.some(
+          (event) =>
+            event.type === "connection-lost" &&
+            event.reason === "Twitch requested reconnect"
+        )
+      ).toBe(true)
+
+      await wait(30)
+      expect(FakeWebSocket.instances.length).toBeGreaterThanOrEqual(2)
+    } finally {
+      client.close()
+    }
+  })
+
+  test("times out IRC handshake when 001 never arrives", async () => {
+    FakeWebSocket.instances = []
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
+
+    const events: TwitchChatEvent[] = []
+    const client = new TwitchChatClient((event) => events.push(event), "read", {
+      handshakeTimeoutMs: 30,
+      reconnectDelayMs: 25,
+      random: () => 0,
+    })
+
+    try {
+      client.setChannels(["alpha"])
+      expect(FakeWebSocket.instances).toHaveLength(1)
+
+      await wait(90)
+      expect(
+        events.some(
+          (event) =>
+            event.type === "connection-lost" &&
+            event.reason === "Twitch IRC handshake timed out"
+        )
+      ).toBe(true)
+      expect(FakeWebSocket.instances.length).toBeGreaterThanOrEqual(2)
+    } finally {
+      client.close()
+    }
+  })
+
+  test("keeps backing off on flapping connections and resets only after staying stable", async () => {
+    FakeWebSocket.instances = []
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
+
+    const client = new TwitchChatClient(() => {}, "read", {
+      reconnectDelayMs: 20,
+      reconnectMaxMs: 500,
+      stableConnectionMs: 60,
+      random: () => 0,
+    })
+
+    try {
+      client.setChannels(["alpha"])
+      FakeWebSocket.instances[0].receive(
+        ":tmi.twitch.tv 001 justinfan1 :Welcome, GLHF!"
+      )
+      FakeWebSocket.instances[0].close()
+
+      await wait(35)
+      expect(FakeWebSocket.instances).toHaveLength(2)
+
+      FakeWebSocket.instances[1].receive(
+        ":tmi.twitch.tv 001 justinfan1 :Welcome, GLHF!"
+      )
+      FakeWebSocket.instances[1].close()
+
+      await wait(25)
+      expect(FakeWebSocket.instances).toHaveLength(2)
+
+      await wait(35)
+      expect(FakeWebSocket.instances).toHaveLength(3)
+
+      FakeWebSocket.instances[2].receive(
+        ":tmi.twitch.tv 001 justinfan1 :Welcome, GLHF!"
+      )
+      await wait(75)
+      FakeWebSocket.instances[2].close()
+
+      await wait(35)
+      expect(FakeWebSocket.instances).toHaveLength(4)
+    } finally {
+      client.close()
+    }
+  })
+
+  test("reconnectIfNeeded cancels backoff immediately without storming", () => {
+    FakeWebSocket.instances = []
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
+
+    let fakeNow = 10_000
+    const client = new TwitchChatClient(() => {}, "read", {
+      reconnectDelayMs: 60_000,
+      now: () => fakeNow,
+      random: () => 0,
+    })
+
+    try {
+      client.setChannels(["alpha"])
+      FakeWebSocket.instances[0].close()
+      expect(FakeWebSocket.instances).toHaveLength(1)
+
+      client.reconnectIfNeeded()
+      expect(FakeWebSocket.instances).toHaveLength(2)
+
+      FakeWebSocket.instances[1].close()
+      client.reconnectIfNeeded()
+      expect(FakeWebSocket.instances).toHaveLength(2)
+
+      fakeNow += 1_500
+      client.reconnectIfNeeded()
+      expect(FakeWebSocket.instances).toHaveLength(3)
+    } finally {
+      client.close()
+    }
+  })
+
+  test("gives a throttled background heartbeat one retry while failing real foreground timeouts", async () => {
+    FakeWebSocket.instances = []
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
+
+    let hidden = false
+    let fakeNow = 1_000
+    const events: TwitchChatEvent[] = []
+    const client = new TwitchChatClient((event) => events.push(event), "read", {
+      heartbeatIntervalMs: 500,
+      heartbeatPongTimeoutMs: 25,
+      reconnectDelayMs: 10_000,
+      isHidden: () => hidden,
+      now: () => fakeNow,
+      random: () => 0,
+    })
+
+    try {
+      client.setChannels(["alpha"])
+      const first = FakeWebSocket.instances[0]
+      first.receive(":tmi.twitch.tv 001 justinfan1 :Welcome, GLHF!")
+
+      fakeNow += 5_000
+      await wait(35)
+      expect(
+        events.filter((event) => event.type === "connection-lost")
+      ).toHaveLength(0)
+
+      first.receive(":tmi.twitch.tv PONG tmi.twitch.tv :tmi.twitch.tv")
+      await wait(40)
+      expect(
+        events.filter((event) => event.type === "connection-lost")
+      ).toHaveLength(0)
+
+      hidden = false
+      client.close()
+    } finally {
+      client.close()
+    }
   })
 })

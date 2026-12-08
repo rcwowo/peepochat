@@ -69,23 +69,40 @@ let thirdPartyEmoteFetchOptions: ThirdPartyEmoteFetchOptions =
 let seventvEmoteRenderOptions: SeventvEmoteRenderOptions =
   defaultSeventvEmoteRenderOptions
 
-type ThirdPartyGlobalEmotes = Record<
-  Exclude<TwitchEmoteProvider, "twitch">,
-  EmoteCatalogEntry[]
->
+type ThirdPartyProviderId = Exclude<TwitchEmoteProvider, "twitch">
 
-type ThirdPartyRoomEmotes = Record<
-  Exclude<TwitchEmoteProvider, "twitch">,
-  EmoteCatalogEntry[]
->
+type ThirdPartyGlobalEmotes = Record<ThirdPartyProviderId, EmoteCatalogEntry[]>
 
-const roomChannelCache = new Map<string, Promise<ThirdPartyRoomEmotes>>()
-const roomChannelDataCache = new Map<string, ThirdPartyRoomEmotes>()
+type ThirdPartyRoomEmotes = Record<ThirdPartyProviderId, EmoteCatalogEntry[]>
+
+type ProviderCacheEntry =
+  | { status: "ok"; emotes: EmoteCatalogEntry[] }
+  | { status: "failed"; failedAt: number }
+
+type ProviderLoadResult = {
+  ok: boolean
+  emotes: EmoteCatalogEntry[]
+}
+
+export const THIRD_PARTY_NEGATIVE_TTL_MS = 30_000
+
+const roomProviderCache = new Map<
+  string,
+  Map<ThirdPartyProviderId, ProviderCacheEntry>
+>()
+const roomProviderInflight = new Map<
+  string,
+  Map<ThirdPartyProviderId, Promise<ProviderLoadResult>>
+>()
 const roomSevenTvBindings = new Map<string, SevenTvRoomBinding>()
+const roomSevenTvSetRequestSeq = new Map<string, number>()
 const sevenTvEmoteSetRooms = new Map<string, Set<string>>()
 const sevenTvUserRooms = new Map<string, Set<string>>()
-let globalEmotesCache: ThirdPartyGlobalEmotes | null = null
-let globalEmotesInflight: Promise<ThirdPartyGlobalEmotes> | null = null
+const globalProviderCache = new Map<ThirdPartyProviderId, ProviderCacheEntry>()
+const globalProviderInflight = new Map<
+  ThirdPartyProviderId,
+  Promise<ProviderLoadResult>
+>()
 let globalOptionsKey: string | null = null
 
 export type SevenTvRoomBinding = {
@@ -113,18 +130,37 @@ export function setSeventvEmoteRenderOptions(
 /** Drop cached third-party fetches (all rooms, or one room). */
 export function clearThirdPartyEmoteCache(roomId?: string) {
   if (roomId) {
-    roomChannelCache.delete(roomId)
-    roomChannelDataCache.delete(roomId)
+    roomProviderCache.delete(roomId)
+    roomProviderInflight.delete(roomId)
+    roomSevenTvSetRequestSeq.delete(roomId)
     clearSevenTvRoomBinding(roomId)
     return
   }
 
-  roomChannelCache.clear()
-  roomChannelDataCache.clear()
+  roomProviderCache.clear()
+  roomProviderInflight.clear()
+  roomSevenTvSetRequestSeq.clear()
   clearAllSevenTvRoomBindings()
-  globalEmotesCache = null
-  globalEmotesInflight = null
+  globalProviderCache.clear()
+  globalProviderInflight.clear()
   globalOptionsKey = null
+}
+
+function getRoomSevenTvEmotes(roomId: string): EmoteCatalogEntry[] | null {
+  const entry = roomProviderCache.get(roomId)?.get("7tv")
+  if (!entry || entry.status !== "ok") {
+    return null
+  }
+  return entry.emotes
+}
+
+function setRoomSevenTvEmotes(roomId: string, emotes: EmoteCatalogEntry[]) {
+  let providers = roomProviderCache.get(roomId)
+  if (!providers) {
+    providers = new Map()
+    roomProviderCache.set(roomId, providers)
+  }
+  providers.set("7tv", { status: "ok", emotes })
 }
 
 export function getSevenTvRoomBinding(
@@ -145,8 +181,8 @@ export function applySevenTvChannelEmoteAdd(
   roomId: string,
   raw: SevenTvActiveEmote
 ): EmoteCatalogEntry | null {
-  const room = roomChannelDataCache.get(roomId)
-  if (!room) return null
+  const current = getRoomSevenTvEmotes(roomId)
+  if (!current) return null
 
   const entry = mapSevenTvEmote(raw)
   if (!entry) return null
@@ -158,10 +194,10 @@ export function applySevenTvChannelEmoteAdd(
   }
 
   const nextChannel = [
-    ...room["7tv"].filter((emote) => emote.id !== entry.id),
+    ...current.filter((emote) => emote.id !== entry.id),
     entry,
   ]
-  roomChannelDataCache.set(roomId, { ...room, "7tv": nextChannel })
+  setRoomSevenTvEmotes(roomId, nextChannel)
   return entry
 }
 
@@ -169,16 +205,16 @@ export function applySevenTvChannelEmoteRemove(
   roomId: string,
   emoteId: string
 ): EmoteCatalogEntry | null {
-  const room = roomChannelDataCache.get(roomId)
-  if (!room) return null
+  const current = getRoomSevenTvEmotes(roomId)
+  if (!current) return null
 
-  const existing = room["7tv"].find((emote) => emote.id === emoteId) ?? null
+  const existing = current.find((emote) => emote.id === emoteId) ?? null
   if (!existing) return null
 
-  roomChannelDataCache.set(roomId, {
-    ...room,
-    "7tv": room["7tv"].filter((emote) => emote.id !== emoteId),
-  })
+  setRoomSevenTvEmotes(
+    roomId,
+    current.filter((emote) => emote.id !== emoteId)
+  )
   return existing
 }
 
@@ -187,21 +223,21 @@ export function applySevenTvChannelEmoteRename(
   emoteId: string,
   newName: string
 ): { previous: EmoteCatalogEntry; next: EmoteCatalogEntry } | null {
-  const room = roomChannelDataCache.get(roomId)
-  if (!room) return null
+  const current = getRoomSevenTvEmotes(roomId)
+  if (!current) return null
 
-  const index = room["7tv"].findIndex((emote) => emote.id === emoteId)
+  const index = current.findIndex((emote) => emote.id === emoteId)
   if (index < 0) return null
 
-  const previous = room["7tv"][index]!
+  const previous = current[index]!
   if (previous.code === newName) {
     return null
   }
 
   const next: EmoteCatalogEntry = { ...previous, code: newName }
-  const nextChannel = [...room["7tv"]]
+  const nextChannel = [...current]
   nextChannel[index] = next
-  roomChannelDataCache.set(roomId, { ...room, "7tv": nextChannel })
+  setRoomSevenTvEmotes(roomId, nextChannel)
   return { previous, next }
 }
 
@@ -209,16 +245,26 @@ export async function replaceSevenTvChannelEmotesFromSet(
   roomId: string,
   emoteSetId: string
 ): Promise<{ emotes: EmoteCatalogEntry[]; setName: string } | null> {
-  const room = roomChannelDataCache.get(roomId)
-  if (!room) return null
+  if (!getRoomSevenTvEmotes(roomId)) return null
+
+  const requestSeq = (roomSevenTvSetRequestSeq.get(roomId) ?? 0) + 1
+  roomSevenTvSetRequestSeq.set(roomId, requestSeq)
 
   const response = await fetchJson<SevenTvEmoteSet>(
     `https://7tv.io/v3/emote-sets/${encodeURIComponent(emoteSetId)}`
   )
+
+  if (
+    roomSevenTvSetRequestSeq.get(roomId) !== requestSeq ||
+    !getRoomSevenTvEmotes(roomId)
+  ) {
+    return null
+  }
+
   const emotes = compactSevenTvEmotes(
     (response.emotes ?? []).map((emote) => mapSevenTvEmote(emote))
   )
-  roomChannelDataCache.set(roomId, { ...room, "7tv": emotes })
+  setRoomSevenTvEmotes(roomId, emotes)
 
   const binding = roomSevenTvBindings.get(roomId)
   if (binding) {
@@ -358,28 +404,117 @@ export function createEmptyEmoteCatalog(): ThirdPartyEmoteCatalog {
   return new Map()
 }
 
-function loadThirdPartyGlobalEmotes(
+function isActiveFailure(entry: ProviderCacheEntry | undefined): boolean {
+  return (
+    entry !== undefined &&
+    entry.status === "failed" &&
+    Date.now() - entry.failedAt < THIRD_PARTY_NEGATIVE_TTL_MS
+  )
+}
+
+function getOrCreateRoomProviderMap<T>(
+  map: Map<string, Map<ThirdPartyProviderId, T>>,
+  roomId: string
+): Map<ThirdPartyProviderId, T> {
+  let providers = map.get(roomId)
+  if (!providers) {
+    providers = new Map()
+    map.set(roomId, providers)
+  }
+  return providers
+}
+
+function loadProviderWithNegativeCache({
+  cache,
+  inflight,
+  provider,
+  fetcher,
+  isCurrent,
+}: {
+  cache: Map<ThirdPartyProviderId, ProviderCacheEntry>
+  inflight: Map<ThirdPartyProviderId, Promise<ProviderLoadResult>>
+  provider: ThirdPartyProviderId
+  fetcher: () => Promise<EmoteCatalogEntry[]>
+  isCurrent: () => boolean
+}): Promise<ProviderLoadResult> {
+  const cached = cache.get(provider)
+  if (cached?.status === "ok") {
+    return Promise.resolve({ ok: true, emotes: cached.emotes })
+  }
+  if (isActiveFailure(cached)) {
+    return Promise.resolve({ ok: false, emotes: [] })
+  }
+
+  const pending = inflight.get(provider)
+  if (pending) {
+    return pending
+  }
+
+  const request = fetcher()
+    .then((emotes): ProviderLoadResult => {
+      if (isCurrent()) {
+        cache.set(provider, { status: "ok", emotes })
+      }
+      return { ok: true, emotes }
+    })
+    .catch((): ProviderLoadResult => {
+      if (isCurrent() && cache.get(provider)?.status !== "ok") {
+        cache.set(provider, { status: "failed", failedAt: Date.now() })
+      }
+      return { ok: false, emotes: [] }
+    })
+    .finally(() => {
+      if (inflight.get(provider) === request) {
+        inflight.delete(provider)
+      }
+    })
+
+  inflight.set(provider, request)
+  return request
+}
+
+async function loadThirdPartyGlobalEmotes(
   onPartial?: (global: ThirdPartyGlobalEmotes) => void
-): Promise<ThirdPartyGlobalEmotes> {
+): Promise<{ emotes: ThirdPartyGlobalEmotes; complete: boolean }> {
   const optionsKey = thirdPartyOptionsKey()
 
-  if (globalEmotesCache && globalOptionsKey === optionsKey) {
-    onPartial?.(globalEmotesCache)
-    return Promise.resolve(globalEmotesCache)
+  if (globalOptionsKey !== optionsKey) {
+    globalProviderCache.clear()
+    globalProviderInflight.clear()
+    globalOptionsKey = optionsKey
   }
 
-  if (globalEmotesInflight && globalOptionsKey === optionsKey) {
-    return globalEmotesInflight
-  }
-
-  globalOptionsKey = optionsKey
   const { bttvEnabled, ffzEnabled, seventvEnabled } =
     thirdPartyEmoteFetchOptions
 
   const result: ThirdPartyGlobalEmotes = {
-    bttv: [],
-    ffz: [],
-    "7tv": [],
+    bttv:
+      bttvEnabled && globalProviderCache.get("bttv")?.status === "ok"
+        ? (
+            globalProviderCache.get("bttv") as {
+              status: "ok"
+              emotes: EmoteCatalogEntry[]
+            }
+          ).emotes
+        : [],
+    ffz:
+      ffzEnabled && globalProviderCache.get("ffz")?.status === "ok"
+        ? (
+            globalProviderCache.get("ffz") as {
+              status: "ok"
+              emotes: EmoteCatalogEntry[]
+            }
+          ).emotes
+        : [],
+    "7tv":
+      seventvEnabled && globalProviderCache.get("7tv")?.status === "ok"
+        ? (
+            globalProviderCache.get("7tv") as {
+              status: "ok"
+              emotes: EmoteCatalogEntry[]
+            }
+          ).emotes
+        : [],
   }
 
   const emitPartial = () => {
@@ -390,154 +525,149 @@ function loadThirdPartyGlobalEmotes(
     })
   }
 
-  const providerTasks: Promise<void>[] = []
+  if (
+    result.bttv.length > 0 ||
+    result.ffz.length > 0 ||
+    result["7tv"].length > 0
+  ) {
+    emitPartial()
+  }
 
-  if (bttvEnabled) {
-    providerTasks.push(
-      fetchBetterTtvGlobalEmotes()
-        .then((emotes) => {
-          result.bttv = emotes
-          emitPartial()
-        })
-        .catch(() => undefined)
+  const providers: Array<{
+    id: ThirdPartyProviderId
+    enabled: boolean
+    fetcher: () => Promise<EmoteCatalogEntry[]>
+  }> = [
+    { id: "bttv", enabled: bttvEnabled, fetcher: fetchBetterTtvGlobalEmotes },
+    { id: "ffz", enabled: ffzEnabled, fetcher: fetchFrankerFaceZGlobalEmotes },
+    { id: "7tv", enabled: seventvEnabled, fetcher: fetchSevenTvGlobalEmotes },
+  ]
+
+  let complete = true
+  const tasks = providers
+    .filter((entry) => entry.enabled)
+    .map((entry) =>
+      loadProviderWithNegativeCache({
+        cache: globalProviderCache,
+        inflight: globalProviderInflight,
+        provider: entry.id,
+        fetcher: entry.fetcher,
+        isCurrent: () => globalOptionsKey === optionsKey,
+      }).then((outcome) => {
+        if (!outcome.ok) {
+          complete = false
+          return
+        }
+        result[entry.id] = outcome.emotes
+        emitPartial()
+      })
     )
-  }
 
-  if (ffzEnabled) {
-    providerTasks.push(
-      fetchFrankerFaceZGlobalEmotes()
-        .then((emotes) => {
-          result.ffz = emotes
-          emitPartial()
-        })
-        .catch(() => undefined)
-    )
-  }
-
-  if (seventvEnabled) {
-    providerTasks.push(
-      fetchSevenTvGlobalEmotes()
-        .then((emotes) => {
-          result["7tv"] = emotes
-          emitPartial()
-        })
-        .catch(() => undefined)
-    )
-  }
-
-  globalEmotesInflight = Promise.allSettled(providerTasks).then(() => {
-    globalEmotesCache = {
-      bttv: result.bttv,
-      ffz: result.ffz,
-      "7tv": result["7tv"],
-    }
-    globalEmotesInflight = null
-    return globalEmotesCache
-  })
-
-  void globalEmotesInflight.catch(() => {
-    if (globalEmotesInflight) {
-      globalEmotesCache = null
-      globalEmotesInflight = null
-      globalOptionsKey = null
-    }
-  })
-
-  return globalEmotesInflight
-}
-
-async function fetchThirdPartyRoomEmotes(
-  roomId: string,
-  channelLogin: string,
-  onPartial?: (room: ThirdPartyRoomEmotes) => void
-): Promise<ThirdPartyRoomEmotes> {
-  const { bttvEnabled, ffzEnabled, seventvEnabled } =
-    thirdPartyEmoteFetchOptions
-
-  const result: ThirdPartyRoomEmotes = {
-    bttv: [],
-    ffz: [],
-    "7tv": [],
-  }
-
-  const emitPartial = () => {
-    onPartial?.({
-      bttv: result.bttv,
-      ffz: result.ffz,
-      "7tv": result["7tv"],
-    })
-  }
-
-  const providerTasks: Promise<void>[] = []
-
-  if (bttvEnabled) {
-    providerTasks.push(
-      fetchBetterTtvRoomEmotes(roomId, channelLogin)
-        .then((emotes) => {
-          result.bttv = emotes
-          emitPartial()
-        })
-        .catch(() => undefined)
-    )
-  }
-
-  if (ffzEnabled) {
-    providerTasks.push(
-      fetchFrankerFaceZRoomEmotes(roomId)
-        .then((emotes) => {
-          result.ffz = emotes
-          emitPartial()
-        })
-        .catch(() => undefined)
-    )
-  }
-
-  if (seventvEnabled) {
-    providerTasks.push(
-      fetchSevenTvRoomEmotes(roomId)
-        .then((emotes) => {
-          result["7tv"] = emotes
-          emitPartial()
-        })
-        .catch(() => undefined)
-    )
-  }
-
-  await Promise.allSettled(providerTasks)
+  await Promise.all(tasks)
 
   return {
-    bttv: result.bttv,
-    ffz: result.ffz,
-    "7tv": result["7tv"],
+    emotes: {
+      bttv: result.bttv,
+      ffz: result.ffz,
+      "7tv": result["7tv"],
+    },
+    complete,
   }
 }
 
-function loadThirdPartyRoomEmotes(
+async function loadThirdPartyRoomEmotes(
   roomId: string,
   channelLogin: string,
   onPartial?: (room: ThirdPartyRoomEmotes) => void
-): Promise<ThirdPartyRoomEmotes> {
-  const cached = roomChannelDataCache.get(roomId)
-  if (cached) {
-    onPartial?.(cached)
-    return Promise.resolve(cached)
+): Promise<{ emotes: ThirdPartyRoomEmotes; complete: boolean }> {
+  const { bttvEnabled, ffzEnabled, seventvEnabled } =
+    thirdPartyEmoteFetchOptions
+  const optionsKey = thirdPartyOptionsKey()
+
+  const cache = getOrCreateRoomProviderMap(roomProviderCache, roomId)
+  const inflight = getOrCreateRoomProviderMap(roomProviderInflight, roomId)
+
+  const readCached = (id: ThirdPartyProviderId): EmoteCatalogEntry[] => {
+    const entry = cache.get(id)
+    return entry?.status === "ok" ? entry.emotes : []
   }
 
-  let pending = roomChannelCache.get(roomId)
-  if (!pending) {
-    pending = fetchThirdPartyRoomEmotes(roomId, channelLogin, onPartial)
-      .then((room) => {
-        roomChannelDataCache.set(roomId, room)
-        return room
-      })
-      .finally(() => {
-        if (roomChannelCache.get(roomId) === pending) {
-          roomChannelCache.delete(roomId)
-        }
-      })
-    roomChannelCache.set(roomId, pending)
+  const result: ThirdPartyRoomEmotes = {
+    bttv: bttvEnabled ? readCached("bttv") : [],
+    ffz: ffzEnabled ? readCached("ffz") : [],
+    "7tv": seventvEnabled ? readCached("7tv") : [],
   }
-  return pending
+
+  const emitPartial = () => {
+    onPartial?.({
+      bttv: result.bttv,
+      ffz: result.ffz,
+      "7tv": result["7tv"],
+    })
+  }
+
+  if (
+    result.bttv.length > 0 ||
+    result.ffz.length > 0 ||
+    result["7tv"].length > 0
+  ) {
+    emitPartial()
+  }
+
+  const providers: Array<{
+    id: ThirdPartyProviderId
+    enabled: boolean
+    fetcher: () => Promise<EmoteCatalogEntry[]>
+  }> = [
+    {
+      id: "bttv",
+      enabled: bttvEnabled,
+      fetcher: () => fetchBetterTtvRoomEmotes(roomId, channelLogin),
+    },
+    {
+      id: "ffz",
+      enabled: ffzEnabled,
+      fetcher: () => fetchFrankerFaceZRoomEmotes(roomId),
+    },
+    {
+      id: "7tv",
+      enabled: seventvEnabled,
+      fetcher: () => fetchSevenTvRoomEmotes(roomId),
+    },
+  ]
+
+  let complete = true
+  const tasks = providers
+    .filter((entry) => entry.enabled)
+    .map((entry) =>
+      loadProviderWithNegativeCache({
+        cache,
+        inflight,
+        provider: entry.id,
+        fetcher: entry.fetcher,
+        isCurrent: () =>
+          roomProviderCache.get(roomId) === cache &&
+          thirdPartyOptionsKey() === optionsKey,
+      }).then((outcome) => {
+        if (!outcome.ok) {
+          complete = false
+          return
+        }
+        result[entry.id] = outcome.emotes
+        emitPartial()
+      })
+    )
+
+  await Promise.all(tasks)
+
+  return {
+    emotes: {
+      bttv: result.bttv,
+      ffz: result.ffz,
+      "7tv": result["7tv"],
+    },
+    complete,
+  }
 }
 
 function mergeThirdPartySets(
@@ -551,12 +681,11 @@ function mergeThirdPartySets(
   }
 }
 
-/** Global emotes fetched once per session; room emotes once per broadcaster. */
-export function getThirdPartyEmoteSets(
+export async function getThirdPartyEmoteSetsWithStatus(
   roomId: string,
   channelLogin: string,
   onPartial?: (sets: ThirdPartyEmoteSets) => void
-): Promise<ThirdPartyEmoteSets> {
+): Promise<{ sets: ThirdPartyEmoteSets; complete: boolean }> {
   let global = EMPTY_THIRD_PARTY_GLOBAL_EMOTES
   let room = EMPTY_THIRD_PARTY_ROOM_EMOTES
 
@@ -564,7 +693,7 @@ export function getThirdPartyEmoteSets(
     onPartial?.(mergeThirdPartySets(global, room))
   }
 
-  return Promise.allSettled([
+  const [globalResult, roomResult] = await Promise.all([
     loadThirdPartyGlobalEmotes((partialGlobal) => {
       global = partialGlobal
       emitPartial()
@@ -573,16 +702,26 @@ export function getThirdPartyEmoteSets(
       room = partialRoom
       emitPartial()
     }),
-  ]).then(([globalResult, roomResult]) =>
-    mergeThirdPartySets(
-      globalResult.status === "fulfilled"
-        ? globalResult.value
-        : EMPTY_THIRD_PARTY_GLOBAL_EMOTES,
-      roomResult.status === "fulfilled"
-        ? roomResult.value
-        : EMPTY_THIRD_PARTY_ROOM_EMOTES
-    )
+  ])
+
+  return {
+    sets: mergeThirdPartySets(globalResult.emotes, roomResult.emotes),
+    complete: globalResult.complete && roomResult.complete,
+  }
+}
+
+/** Global emotes fetched once per session; room emotes once per broadcaster. */
+export async function getThirdPartyEmoteSets(
+  roomId: string,
+  channelLogin: string,
+  onPartial?: (sets: ThirdPartyEmoteSets) => void
+): Promise<ThirdPartyEmoteSets> {
+  const { sets } = await getThirdPartyEmoteSetsWithStatus(
+    roomId,
+    channelLogin,
+    onPartial
   )
+  return sets
 }
 
 export function buildThirdPartyEmoteCatalog(
@@ -795,15 +934,21 @@ function mergeEmotesFromCodeCatalog(
   }
 
   const existingByRange = new Map<string, number>()
+  const existingRanges: TextRange[] = []
   for (let index = 0; index < existing.length; index += 1) {
     const emote = existing[index]!
     existingByRange.set(`${emote.start}:${emote.end}`, index)
+    existingRanges.push({ start: emote.start, end: emote.end })
+    if (emote.overlays) {
+      for (const overlay of emote.overlays) {
+        existingByRange.set(`${overlay.start}:${overlay.end}`, index)
+        existingRanges.push({ start: overlay.start, end: overlay.end })
+      }
+    }
   }
 
-  let occupied = normalizeRanges([
-    ...existing.map((emote) => ({ start: emote.start, end: emote.end })),
-    ...reservedRanges,
-  ])
+  const occupied = normalizeRanges([...existingRanges, ...reservedRanges])
+  let occupiedIndex = 0
   let lastEmoteIndex: number | null = null
   let changed = false
 
@@ -823,7 +968,16 @@ function mergeEmotesFromCodeCatalog(
       continue
     }
 
-    if (hasOverlap(occupied, start, end)) {
+    while (
+      occupiedIndex < occupied.length &&
+      occupied[occupiedIndex]!.end < start
+    ) {
+      occupiedIndex += 1
+    }
+    if (
+      occupiedIndex < occupied.length &&
+      occupied[occupiedIndex]!.start <= end
+    ) {
       lastEmoteIndex = null
       continue
     }
@@ -847,7 +1001,6 @@ function mergeEmotesFromCodeCatalog(
         ...(target.overlays ?? []),
         catalogEntryToEmote(entry, start, end),
       ]
-      occupied = normalizeRanges([...occupied, { start, end }])
       changed = true
       continue
     }
@@ -855,7 +1008,6 @@ function mergeEmotesFromCodeCatalog(
     ensureCopy()
     result.push(catalogEntryToEmote(entry, start, end))
     existingByRange.set(`${start}:${end}`, result.length - 1)
-    occupied = normalizeRanges([...occupied, { start, end }])
     lastEmoteIndex = result.length - 1
     changed = true
   }
@@ -880,10 +1032,6 @@ function catalogEntryToEmote(
     start,
     end,
   }
-}
-
-function hasOverlap(ranges: TextRange[], start: number, end: number) {
-  return ranges.some((range) => start <= range.end && end >= range.start)
 }
 
 function normalizeRanges(ranges: TextRange[]): TextRange[] {
@@ -959,9 +1107,17 @@ async function fetchBetterTtvRoomEmotes(
   roomId: string,
   channelLogin: string
 ): Promise<EmoteCatalogEntry[]> {
-  const response = await fetchJson<BetterTtvUserResponse>(
-    `https://api.betterttv.net/3/cached/users/twitch/${encodeURIComponent(roomId)}`
-  )
+  let response: BetterTtvUserResponse
+  try {
+    response = await fetchJson<BetterTtvUserResponse>(
+      `https://api.betterttv.net/3/cached/users/twitch/${encodeURIComponent(roomId)}`
+    )
+  } catch (error) {
+    if (error instanceof ThirdPartyHttpError && error.status === 404) {
+      return []
+    }
+    throw error
+  }
 
   const login = normalizeChannelLogin(channelLogin)
   const channelOwner =
@@ -1009,9 +1165,18 @@ async function fetchFrankerFaceZGlobalEmotes(): Promise<EmoteCatalogEntry[]> {
 async function fetchFrankerFaceZRoomEmotes(
   roomId: string
 ): Promise<EmoteCatalogEntry[]> {
-  const response = await fetchJson<FrankerFaceZRoomResponse>(
-    `https://api.frankerfacez.com/v1/room/id/${encodeURIComponent(roomId)}`
-  )
+  let response: FrankerFaceZRoomResponse
+  try {
+    response = await fetchJson<FrankerFaceZRoomResponse>(
+      `https://api.frankerfacez.com/v1/room/id/${encodeURIComponent(roomId)}`
+    )
+  } catch (error) {
+    if (error instanceof ThirdPartyHttpError && error.status === 404) {
+      return []
+    }
+    throw error
+  }
+
   return compactFrankerFaceZEmotes(
     extractFrankerFaceZEmotes(response.sets).map((emote) =>
       mapFrankerFaceZEmote(emote)
@@ -1065,9 +1230,18 @@ async function fetchSevenTvGlobalEmotes(): Promise<EmoteCatalogEntry[]> {
 async function fetchSevenTvRoomEmotes(
   roomId: string
 ): Promise<EmoteCatalogEntry[]> {
-  const response = await fetchJson<SevenTvUserResponse>(
-    `https://7tv.io/v3/users/twitch/${encodeURIComponent(roomId)}`
-  )
+  let response: SevenTvUserResponse
+  try {
+    response = await fetchJson<SevenTvUserResponse>(
+      `https://7tv.io/v3/users/twitch/${encodeURIComponent(roomId)}`
+    )
+  } catch (error) {
+    if (error instanceof ThirdPartyHttpError && error.status === 404) {
+      clearSevenTvRoomBinding(roomId)
+      return []
+    }
+    throw error
+  }
 
   const emoteSetId = response.emote_set?.id?.trim() ?? ""
   const seventvUserId = response.user?.id?.trim() ?? ""
@@ -1181,12 +1355,22 @@ function buildSevenTvImageUrl(host: SevenTvHost | undefined): string {
   return `https:${host.url}/${file.name}`
 }
 
+class ThirdPartyHttpError extends Error {
+  status: number
+
+  constructor(url: string, status: number) {
+    super(`Failed to fetch ${url}: ${status}`)
+    this.name = "ThirdPartyHttpError"
+    this.status = status
+  }
+}
+
 async function fetchJson<T>(url: string): Promise<T> {
   const response = await devLoggedFetch(url, {
     signal: AbortSignal.timeout(THIRD_PARTY_EMOTE_FETCH_TIMEOUT_MS),
   })
   if (!response.ok) {
-    throw new Error(`Failed to fetch ${url}: ${response.status}`)
+    throw new ThirdPartyHttpError(url, response.status)
   }
 
   return (await response.json()) as T

@@ -2,8 +2,6 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/outfit";
-@import "@fontsource-variable/syne";
-@import "./components/landing/landing-animations.css";
 
 @custom-variant dark (&:is(.dark *));
 

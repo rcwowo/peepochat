@@ -11,6 +11,7 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu"
+import { preloadIntentProps } from "@/lib/lazy-with-preload"
 import { cn } from "@/lib/utils"
 
 type MenuPanelKind = "context" | "dropdown"
@@ -59,14 +60,17 @@ export function MenuPanelItem({
   disabled,
   variant = "default",
   onSelect,
+  onIntent,
 }: {
   icon?: React.ComponentType<{ className?: string }>
   label: React.ReactNode
   disabled?: boolean
   variant?: "default" | "destructive"
   onSelect?: () => void
+  onIntent?: () => unknown
 }) {
   const kind = useMenuPanelKind()
+  const intentProps = onIntent ? preloadIntentProps(onIntent) : undefined
   const destructiveClassName =
     variant === "destructive"
       ? "!text-destructive focus:!text-destructive data-[highlighted]:!text-destructive [&_svg]:!text-destructive"
@@ -85,6 +89,7 @@ export function MenuPanelItem({
         variant={variant}
         onSelect={onSelect}
         className={destructiveClassName}
+        {...intentProps}
       >
         {content}
       </ContextMenuItem>
@@ -97,6 +102,7 @@ export function MenuPanelItem({
       variant={variant}
       onSelect={onSelect}
       className={destructiveClassName}
+      {...intentProps}
     >
       {content}
     </DropdownMenuItem>
@@ -108,6 +114,7 @@ export type MenuPanelAction = {
   label: string
   disabled?: boolean
   onSelect?: () => void
+  onIntent?: () => unknown
 }
 
 export function MenuPanelActions({ actions }: { actions: MenuPanelAction[] }) {
@@ -123,6 +130,7 @@ export function MenuPanelActions({ actions }: { actions: MenuPanelAction[] }) {
         label={action.label}
         disabled={action.disabled}
         onSelect={action.onSelect}
+        onIntent={action.onIntent}
       />
     )
   }
@@ -137,6 +145,7 @@ export function MenuPanelActions({ actions }: { actions: MenuPanelAction[] }) {
             label={action.label}
             disabled={action.disabled}
             onSelect={action.onSelect}
+            onIntent={action.onIntent}
           />
         </React.Fragment>
       ))}
@@ -168,8 +177,10 @@ function MenuActionGridItem({
   label,
   disabled,
   onSelect,
+  onIntent,
 }: MenuPanelAction) {
   const kind = useMenuPanelKind()
+  const intentProps = onIntent ? preloadIntentProps(onIntent) : undefined
   const className = cn(
     "flex flex-1 flex-col items-center justify-center gap-1.5 py-2.5 text-xs",
     disabled && "text-muted-foreground opacity-50"
@@ -187,6 +198,7 @@ function MenuActionGridItem({
         disabled={disabled}
         onSelect={onSelect}
         className={className}
+        {...intentProps}
       >
         {content}
       </ContextMenuItem>
@@ -198,6 +210,7 @@ function MenuActionGridItem({
       disabled={disabled}
       onSelect={onSelect}
       className={className}
+      {...intentProps}
     >
       {content}
     </DropdownMenuItem>

@@ -302,7 +302,7 @@ describe("fetchCheermotes", () => {
   })
 
   test("does not cache failed requests", async () => {
-    respondWith(null, 500)
+    respondWith(null, 400)
 
     const [first, second] = await Promise.allSettled([
       fetchCheermotes("token", "client", "1"),
@@ -324,11 +324,11 @@ describe("fetchCheermotes", () => {
   })
 
   test("a stale failure does not evict a newer request", async () => {
-    let rejectFirst!: (error: Error) => void
+    let resolveFirst!: (response: Response) => void
     fetchSpy.mockImplementationOnce(
       (() =>
-        new Promise<Response>((_, reject) => {
-          rejectFirst = reject
+        new Promise<Response>((resolve) => {
+          resolveFirst = resolve
         })) as unknown as typeof fetch
     )
 
@@ -342,8 +342,8 @@ describe("fetchCheermotes", () => {
     ])
     const fresh = fetchCheermotes("token", "client", "1")
 
-    rejectFirst(new Error("network"))
-    expect(await stale).toBeInstanceOf(Error)
+    resolveFirst(new Response(null, { status: 400 }))
+    expect(await stale).toBeInstanceOf(TwitchApiError)
 
     const [again, catalog] = await Promise.all([
       fetchCheermotes("token", "client", "1"),

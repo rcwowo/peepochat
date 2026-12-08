@@ -20,6 +20,7 @@ import {
 import { toast } from "sonner"
 
 import { ChatMessageBody } from "@/components/chat/message/body"
+import { usePeepochatSettings } from "@/lib/peepochat/peepochat-context"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -255,6 +256,8 @@ export function UserCardPanel({
   onSearchUser,
   onDragStart,
 }: UserCardPanelProps) {
+  const { config } = usePeepochatSettings()
+  const gifMessageAppearance = config.chat.gifMessageAppearance
   const profile = card.profile
   const channelStatus = card.channelStatus
   const isProfileLoading = card.status === "loading" && !profile
@@ -791,6 +794,7 @@ export function UserCardPanel({
                                 text={message.text}
                                 emotes={message.emotes}
                                 gifs={message.gifs}
+                                gifMessageAppearance={gifMessageAppearance}
                               />
                             </div>
                           )

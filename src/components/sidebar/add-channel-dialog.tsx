@@ -42,6 +42,8 @@ import {
   subscribeToUserAvatars,
 } from "@/lib/twitch/channel/user-avatars"
 import { cn } from "@/lib/utils"
+import { preloadIntentProps } from "@/lib/lazy-with-preload"
+import { PlayerPage } from "@/pages/dashboard-lazy"
 
 type RowActionKind = "watch" | "add"
 type RowActionPreview = RowActionKind | "addWatch"
@@ -225,6 +227,7 @@ function RowActions({
           disabled={disabled}
           className="cursor-pointer text-foreground"
           onClick={onWatch}
+          {...preloadIntentProps(PlayerPage.preload)}
         >
           <PlayIcon className="size-3.5" />
         </Button>
@@ -285,6 +288,7 @@ function RowActions({
           disabled={disabled}
           className={buttonClass(focus === "watch")}
           onMouseEnter={() => onFocus("watch")}
+          onPointerEnter={PlayerPage.preload}
           onClick={onWatch}
         >
           <PlayIcon className="size-3.5" />

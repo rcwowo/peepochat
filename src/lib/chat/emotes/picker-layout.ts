@@ -57,6 +57,60 @@ export function emotePickerCellWidthClass(bucket: EmoteRatioBucket): string {
   }
 }
 
+export function emotePickerCellWidthPx(bucket: EmoteRatioBucket): number {
+  switch (bucket) {
+    case 1:
+      return 36
+    case 2:
+      return 58
+    case 3:
+      return 80
+    case 4:
+      return 124
+  }
+}
+
+export type PackedEmoteRow<T> = {
+  items: Array<{ emote: T; index: number }>
+}
+
+export function packEmotePickerRows<T>(
+  emotes: T[],
+  bucketFor: (emote: T) => EmoteRatioBucket,
+  availableWidthPx: number,
+  gapPx = 4
+): PackedEmoteRow<T>[] {
+  if (emotes.length === 0) {
+    return []
+  }
+
+  const maxWidth = Math.max(emotePickerCellWidthPx(1), availableWidthPx)
+  const rows: PackedEmoteRow<T>[] = []
+  let currentItems: Array<{ emote: T; index: number }> = []
+  let currentWidth = 0
+
+  for (let index = 0; index < emotes.length; index += 1) {
+    const emote = emotes[index]!
+    const cellWidth = emotePickerCellWidthPx(bucketFor(emote))
+    const nextWidth =
+      currentItems.length === 0 ? cellWidth : currentWidth + gapPx + cellWidth
+    if (currentItems.length > 0 && nextWidth > maxWidth) {
+      rows.push({ items: currentItems })
+      currentItems = [{ emote, index }]
+      currentWidth = cellWidth
+    } else {
+      currentItems.push({ emote, index })
+      currentWidth = nextWidth
+    }
+  }
+
+  if (currentItems.length > 0) {
+    rows.push({ items: currentItems })
+  }
+
+  return rows
+}
+
 /** Max image height inside the card preview (container is h-20 with p-2). */
 export const EMOTE_CARD_PREVIEW_IMAGE_CLASS =
   "max-h-16 max-w-full object-contain"

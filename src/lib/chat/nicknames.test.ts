@@ -4,6 +4,7 @@ import {
   applyNicknameMentions,
   createNicknameByLoginMap,
   createNicknameMentionMap,
+  createNicknameStore,
   findNicknameByLogin,
   isValidNickname,
   isValidTwitchLogin,
@@ -117,5 +118,61 @@ describe("applyNicknameMentions", () => {
       "@alice @alice\n@bob"
     )
     expect(applyNicknameMentions("@cat@cat", mentions)).toBe("@alice@cat")
+  })
+})
+
+describe("createNicknameStore", () => {
+  test("notifies only listeners for logins whose nickname changed", () => {
+    const store = createNicknameStore([
+      { login: "alice", nickname: "Cat" },
+      { login: "bob", nickname: "Dog" },
+    ])
+
+    let aliceCalls = 0
+    let bobCalls = 0
+    let charlieCalls = 0
+
+    const unsubAlice = store.subscribe("Alice", () => {
+      aliceCalls += 1
+    })
+    const unsubBob = store.subscribe("bob", () => {
+      bobCalls += 1
+    })
+    const unsubCharlie = store.subscribe("charlie", () => {
+      charlieCalls += 1
+    })
+
+    expect(store.getNickname("ALICE")).toBe("Cat")
+    expect(store.getNickname("charlie")).toBeNull()
+
+    store.setEntries([
+      { login: "alice", nickname: "Kitten" },
+      { login: "bob", nickname: "Dog" },
+    ])
+
+    expect(aliceCalls).toBe(1)
+    expect(bobCalls).toBe(0)
+    expect(charlieCalls).toBe(0)
+    expect(store.getNickname("alice")).toBe("Kitten")
+
+    store.setEntries([
+      { login: "alice", nickname: "Kitten" },
+      { login: "charlie", nickname: "Bird" },
+    ])
+
+    expect(aliceCalls).toBe(1)
+    expect(bobCalls).toBe(1)
+    expect(charlieCalls).toBe(1)
+    expect(store.getNickname("bob")).toBeNull()
+    expect(store.getNickname("charlie")).toBe("Bird")
+
+    unsubAlice()
+    unsubBob()
+    unsubCharlie()
+
+    store.setEntries([])
+    expect(aliceCalls).toBe(1)
+    expect(bobCalls).toBe(1)
+    expect(charlieCalls).toBe(1)
   })
 })

@@ -503,16 +503,30 @@ export function useHighlightActivity({
     [activeSplitId, isSplitView, unreadLogins]
   )
 
-  return {
-    unreadLogins,
-    pingUnreadLogins,
-    hasUnreadForChannel,
-    hasUnreadForSplit,
-    hasPingForChannel,
-    hasPingForSplit,
-    markChannelRead,
-    markSplitRead,
-    handleIncomingMessage,
-    handleHistoricalMessages,
-  }
+  return React.useMemo(
+    () => ({
+      unreadLogins,
+      pingUnreadLogins,
+      hasUnreadForChannel,
+      hasUnreadForSplit,
+      hasPingForChannel,
+      hasPingForSplit,
+      markChannelRead,
+      markSplitRead,
+      handleIncomingMessage,
+      handleHistoricalMessages,
+    }),
+    [
+      unreadLogins,
+      pingUnreadLogins,
+      hasUnreadForChannel,
+      hasUnreadForSplit,
+      hasPingForChannel,
+      hasPingForSplit,
+      markChannelRead,
+      markSplitRead,
+      handleIncomingMessage,
+      handleHistoricalMessages,
+    ]
+  )
 }

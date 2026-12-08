@@ -1,11 +1,14 @@
 import * as React from "react"
+import { toast } from "sonner"
 
 import {
   type AppConfig,
+  PEEPOCHAT_STORAGE_KEY,
   loadConfig,
   mergeRestoredConfig,
   needsOnboardingForConfig,
   parseBackupPayload,
+  parseStoredConfig,
   saveConfig,
 } from "@/lib/peepochat/peepochat-config"
 import { restoreEmbeddedCustomSounds } from "@/lib/highlights/custom-sounds"
@@ -44,6 +47,16 @@ const cancelIdle: IdleCanceler =
       ).cancelIdleCallback.bind(window)
     : (handle) => window.clearTimeout(handle)
 
+const SAVE_FAILURE_TOAST_ID = "peepochat-config-save-failed"
+
+function parseUpdatedAtMs(value: string | undefined): number {
+  if (!value) {
+    return 0
+  }
+  const parsed = Date.parse(value)
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
 export function usePeepochatConfig() {
   const [config, setConfig] = React.useState<AppConfig>(() => loadConfig())
   const [forceOnboarding, setForceOnboarding] = React.useState(false)
@@ -54,6 +67,8 @@ export function usePeepochatConfig() {
   const pendingSaveRef = React.useRef<AppConfig | null>(null)
   const saveHandleRef = React.useRef<number | null>(null)
   const savedConfigRef = React.useRef(config)
+  const saveFailedRef = React.useRef(false)
+  const lastPersistedAtRef = React.useRef(parseUpdatedAtMs(config.updatedAt))
   const configRef = React.useRef(config)
   React.useEffect(() => {
     configRef.current = config
@@ -64,6 +79,39 @@ export function usePeepochatConfig() {
     needsOnboardingForConfig(config) ||
     isAwaitingOnboardingFinalStep(config)
 
+  const persistConfig = React.useCallback((next: AppConfig): boolean => {
+    const ok = saveConfig(next)
+    if (ok) {
+      savedConfigRef.current = next
+      if (pendingSaveRef.current === next) {
+        pendingSaveRef.current = null
+      }
+      lastPersistedAtRef.current = Math.max(
+        lastPersistedAtRef.current,
+        Date.now(),
+        parseUpdatedAtMs(next.updatedAt)
+      )
+      if (saveFailedRef.current) {
+        saveFailedRef.current = false
+        toast.dismiss(SAVE_FAILURE_TOAST_ID)
+      }
+      return true
+    }
+
+    pendingSaveRef.current = next
+    if (!saveFailedRef.current) {
+      saveFailedRef.current = true
+      toast.error(
+        "Couldn't save your settings. Browser storage may be full or blocked.",
+        {
+          id: SAVE_FAILURE_TOAST_ID,
+          duration: 8_000,
+        }
+      )
+    }
+    return false
+  }, [])
+
   const flushPendingSave = React.useCallback(() => {
     if (saveHandleRef.current !== null) {
       cancelIdle(saveHandleRef.current)
@@ -71,24 +119,25 @@ export function usePeepochatConfig() {
     }
     const pending = pendingSaveRef.current
     if (pending) {
-      pendingSaveRef.current = null
-      saveConfig(pending)
+      persistConfig(pending)
     }
-  }, [])
+  }, [persistConfig])
 
-  const queueSave = React.useCallback((next: AppConfig) => {
-    pendingSaveRef.current = next
-    if (saveHandleRef.current !== null) {
-      return
-    }
-    saveHandleRef.current = scheduleIdle(() => {
-      saveHandleRef.current = null
-      const pending = pendingSaveRef.current
-      if (!pending) return
-      pendingSaveRef.current = null
-      saveConfig(pending)
-    })
-  }, [])
+  const queueSave = React.useCallback(
+    (next: AppConfig) => {
+      pendingSaveRef.current = next
+      if (saveHandleRef.current !== null) {
+        return
+      }
+      saveHandleRef.current = scheduleIdle(() => {
+        saveHandleRef.current = null
+        const pending = pendingSaveRef.current
+        if (!pending) return
+        persistConfig(pending)
+      })
+    },
+    [persistConfig]
+  )
 
   React.useEffect(() => {
     if (typeof window === "undefined") return
@@ -107,10 +156,52 @@ export function usePeepochatConfig() {
   }, [flushPendingSave])
 
   React.useEffect(() => {
+    if (typeof window === "undefined") return
+
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== PEEPOCHAT_STORAGE_KEY || event.newValue === null) {
+        return
+      }
+
+      const incoming = parseStoredConfig(event.newValue)
+      if (!incoming) {
+        return
+      }
+
+      const incomingUpdatedAt = parseUpdatedAtMs(incoming.updatedAt)
+      const localUpdatedAt = Math.max(
+        parseUpdatedAtMs(configRef.current.updatedAt),
+        lastPersistedAtRef.current
+      )
+      if (incomingUpdatedAt <= localUpdatedAt) {
+        return
+      }
+
+      if (saveHandleRef.current !== null) {
+        cancelIdle(saveHandleRef.current)
+        saveHandleRef.current = null
+      }
+      pendingSaveRef.current = null
+      savedConfigRef.current = incoming
+      configRef.current = incoming
+      lastPersistedAtRef.current = incomingUpdatedAt
+      if (saveFailedRef.current) {
+        saveFailedRef.current = false
+        toast.dismiss(SAVE_FAILURE_TOAST_ID)
+      }
+      setConfig(incoming)
+    }
+
+    window.addEventListener("storage", handleStorage)
+    return () => {
+      window.removeEventListener("storage", handleStorage)
+    }
+  }, [])
+
+  React.useEffect(() => {
     if (config === savedConfigRef.current) {
       return
     }
-    savedConfigRef.current = config
     queueSave(config)
   }, [config, queueSave])
 
@@ -121,38 +212,44 @@ export function usePeepochatConfig() {
     []
   )
 
-  const restoreBackup = React.useCallback(async (payload: string) => {
-    const {
-      config: restored,
-      embeddedSounds,
-      tts,
-    } = parseBackupPayload(payload)
-    if (embeddedSounds.length > 0) {
-      await restoreEmbeddedCustomSounds(embeddedSounds)
-    }
-    if (tts.assignments) {
-      await replaceVoiceAssignments(tts.assignments)
-    }
-    if (tts.soundEffects) {
-      await restoreSoundEffectAudioBackups(tts.soundEffects)
-    }
-    pendingSaveRef.current = null
-    if (saveHandleRef.current !== null) {
-      cancelIdle(saveHandleRef.current)
-      saveHandleRef.current = null
-    }
+  const restoreBackup = React.useCallback(
+    async (payload: string) => {
+      const {
+        config: restored,
+        embeddedSounds,
+        tts,
+      } = parseBackupPayload(payload)
+      if (tts.assignments && tts.soundEffects) {
+        await replaceTtsData({
+          assignments: tts.assignments,
+          soundEffectAudio: tts.soundEffects,
+        })
+      } else if (tts.assignments) {
+        await replaceVoiceAssignments(tts.assignments)
+      } else if (tts.soundEffects) {
+        await restoreSoundEffectAudioBackups(tts.soundEffects)
+      }
+      if (embeddedSounds.length > 0) {
+        await restoreEmbeddedCustomSounds(embeddedSounds)
+      }
+      pendingSaveRef.current = null
+      if (saveHandleRef.current !== null) {
+        cancelIdle(saveHandleRef.current)
+        saveHandleRef.current = null
+      }
 
-    const merged = mergeRestoredConfig(
-      restored,
-      configRef.current,
-      getTwitchClientId()
-    )
-    savedConfigRef.current = merged
-    setConfig(merged)
-    saveConfig(merged)
-    setForceOnboarding(needsOnboardingForConfig(merged))
-    return merged
-  }, [])
+      const merged = mergeRestoredConfig(
+        restored,
+        configRef.current,
+        getTwitchClientId()
+      )
+      persistConfig(merged)
+      setConfig(merged)
+      setForceOnboarding(needsOnboardingForConfig(merged))
+      return merged
+    },
+    [persistConfig]
+  )
 
   const importChatvoiceBackup = React.useCallback(
     async (imported: ChatvoiceImport) => {
@@ -168,20 +265,19 @@ export function usePeepochatConfig() {
 
       const previous = configRef.current
       const next = applyChatvoiceImport(previous, imported, profiles)
-      saveConfig(next)
+      persistConfig(next)
       try {
         await replaceTtsData(imported)
       } catch (error) {
-        saveConfig(previous)
+        persistConfig(previous)
         throw error
       }
 
       configRef.current = next
-      savedConfigRef.current = next
       setConfig(next)
       return next
     },
-    []
+    [persistConfig]
   )
 
   const completeOnboarding = React.useCallback(() => {

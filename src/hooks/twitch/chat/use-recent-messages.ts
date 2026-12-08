@@ -11,11 +11,16 @@ import {
   fetchRecentMessages,
   RECENT_MESSAGES_CONCURRENCY,
   RECENT_MESSAGES_ERROR_TEXT,
+  RECENT_MESSAGES_GAP_DIVIDER_TEXT,
   RECENT_MESSAGES_UNAVAILABLE_TEXT,
 } from "@/lib/chat/threads/recent-messages"
 import type { DeletedMessagesBehavior } from "@/lib/peepochat/peepochat-config"
 import { normalizeChannelLogin } from "@/lib/twitch/channel/channel"
 import type { TwitchChatMessage } from "@/lib/twitch/chat/chat"
+import {
+  captureDisconnectTimelineAnchor,
+  type DisconnectTimelineAnchor,
+} from "@/lib/twitch/chat/timeline"
 
 type UseRecentMessagesOptions = {
   roomStore: RoomStore
@@ -45,8 +50,11 @@ export function useRecentMessages({
     liveMessageLimitRef,
     deletedMessagesBehaviorRef,
     prependHistoricalTimeline,
+    mergeReconnectTimeline,
+    insertDisconnectGapDivider,
     appendRoomSystemMessage,
     clearHistoricalTimeline,
+    flushPendingForLogins,
   } = timeline
   const {
     emoteCatalogsRef,
@@ -63,6 +71,9 @@ export function useRecentMessages({
   )
   const historyLoadingRef = useLazyRef(() => new Set<string>())
   const historyErrorNotifiedRef = useLazyRef(() => new Set<string>())
+  const pendingReconnectBackfillRef = useLazyRef(
+    () => new Map<string, DisconnectTimelineAnchor>()
+  )
   const recentMessagesGenerationRef = React.useRef(0)
   const recentMessagesQueueRef = React.useRef<string[]>([])
   const recentMessagesQueuedRef = useLazyRef(() => new Set<string>())
@@ -187,6 +198,8 @@ export function useRecentMessages({
           ])
 
           const fetchLimit = liveMessageLimitRef.current
+          const reconnectAnchor =
+            pendingReconnectBackfillRef.current.get(normalized) ?? null
 
           try {
             const outcome = await fetchRecentMessages(normalized, fetchLimit)
@@ -197,6 +210,7 @@ export function useRecentMessages({
                 {
                   channel: normalized,
                   status: outcome.status,
+                  reconnect: reconnectAnchor !== null,
                   messageCount:
                     outcome.status === "success" ? outcome.messages.length : 0,
                   error:
@@ -204,18 +218,23 @@ export function useRecentMessages({
                 },
               ])
 
-              switch (outcome.status) {
-                case "success": {
-                  historyFetchLimitRef.current = Math.max(
-                    historyFetchLimitRef.current,
-                    fetchLimit
-                  )
+              if (reconnectAnchor !== null) {
+                const currentAnchor =
+                  pendingReconnectBackfillRef.current.get(normalized)
+                if (currentAnchor === reconnectAnchor) {
+                  pendingReconnectBackfillRef.current.delete(normalized)
+                }
 
-                  if (outcome.messages.length === 0) {
-                    historyLoadedRef.current.add(normalized)
-                    break
-                  }
+                const createGapDivider = () => ({
+                  kind: "system" as const,
+                  message: createRecentMessagesStatusMessage(
+                    normalized,
+                    RECENT_MESSAGES_GAP_DIVIDER_TEXT
+                  ),
+                  isHistorical: false,
+                })
 
+                if (outcome.status === "success") {
                   const roomId =
                     outcome.messages.find((message) => message.roomId)
                       ?.roomId ??
@@ -239,14 +258,14 @@ export function useRecentMessages({
                   const hideDeletedMessages =
                     deletedMessagesBehaviorRef.current === "remove"
 
-                  const historicalMessages = outcome.messages.filter(
+                  const gapMessages = outcome.messages.filter(
                     (message) =>
                       !hideDeletedMessages || message.deletedAt === null
                   )
 
-                  prependHistoricalTimeline(
+                  const { insertedMessages } = mergeReconnectTimeline(
                     normalized,
-                    historicalMessages.map((message) => {
+                    gapMessages.map((message) => {
                       const resolvedMessage =
                         roomId && !message.roomId
                           ? { ...message, roomId }
@@ -255,51 +274,122 @@ export function useRecentMessages({
                       return {
                         kind: "chat" as const,
                         message: hydrateRoomMessage(resolvedMessage, catalog),
-                        isHistorical: true,
+                        isHistorical: false,
                       }
-                    })
+                    }),
+                    reconnectAnchor,
+                    createGapDivider
                   )
 
-                  const highlightMessages = hideBlockedUsersRef.current
-                    ? historicalMessages.filter(
-                        (message) =>
-                          !isUserBlockedRef.current(
-                            message.userId,
-                            message.userName
-                          )
-                      )
-                    : historicalMessages
-                  if (highlightMessages.length > 0) {
-                    onHistoricalMessagesRef?.current?.(highlightMessages)
+                  if (insertedMessages.length > 0) {
+                    onHistoricalMessagesRef?.current?.(insertedMessages)
                   }
-
                   historyLoadedRef.current.add(normalized)
-                  break
-                }
-                case "unavailable": {
-                  historyLoadedRef.current.add(normalized)
-                  appendRoomSystemMessage(
+                } else {
+                  insertDisconnectGapDivider(
                     normalized,
-                    createRecentMessagesStatusMessage(
-                      normalized,
-                      RECENT_MESSAGES_UNAVAILABLE_TEXT
-                    )
+                    reconnectAnchor,
+                    createGapDivider()
                   )
-                  break
                 }
-                case "error": {
-                  if (historyErrorNotifiedRef.current.has(normalized)) {
+              } else {
+                switch (outcome.status) {
+                  case "success": {
+                    historyFetchLimitRef.current = Math.max(
+                      historyFetchLimitRef.current,
+                      fetchLimit
+                    )
+
+                    if (outcome.messages.length === 0) {
+                      historyLoadedRef.current.add(normalized)
+                      break
+                    }
+
+                    const roomId =
+                      outcome.messages.find((message) => message.roomId)
+                        ?.roomId ??
+                      roomsRef.current[normalized]?.roomId ??
+                      null
+
+                    if (roomId) {
+                      updateRoom(normalized, (room) => ({
+                        ...room,
+                        roomId: room.roomId ?? roomId,
+                      }))
+                      if (!roomEmotesSettledRef.current.has(roomId)) {
+                        ensureRoomEmotes(normalized, roomId)
+                      }
+                    }
+
+                    const catalog = roomId
+                      ? (emoteCatalogsRef.current.get(roomId) ?? null)
+                      : null
+
+                    const hideDeletedMessages =
+                      deletedMessagesBehaviorRef.current === "remove"
+
+                    const historicalMessages = outcome.messages.filter(
+                      (message) =>
+                        !hideDeletedMessages || message.deletedAt === null
+                    )
+
+                    prependHistoricalTimeline(
+                      normalized,
+                      historicalMessages.map((message) => {
+                        const resolvedMessage =
+                          roomId && !message.roomId
+                            ? { ...message, roomId }
+                            : message
+
+                        return {
+                          kind: "chat" as const,
+                          message: hydrateRoomMessage(resolvedMessage, catalog),
+                          isHistorical: true,
+                        }
+                      })
+                    )
+
+                    const highlightMessages = hideBlockedUsersRef.current
+                      ? historicalMessages.filter(
+                          (message) =>
+                            !isUserBlockedRef.current(
+                              message.userId,
+                              message.userName
+                            )
+                        )
+                      : historicalMessages
+                    if (highlightMessages.length > 0) {
+                      onHistoricalMessagesRef?.current?.(highlightMessages)
+                    }
+
+                    historyLoadedRef.current.add(normalized)
                     break
                   }
-
-                  historyErrorNotifiedRef.current.add(normalized)
-                  appendRoomSystemMessage(
-                    normalized,
-                    createRecentMessagesStatusMessage(
+                  case "unavailable": {
+                    historyLoadedRef.current.add(normalized)
+                    appendRoomSystemMessage(
                       normalized,
-                      RECENT_MESSAGES_ERROR_TEXT
+                      createRecentMessagesStatusMessage(
+                        normalized,
+                        RECENT_MESSAGES_UNAVAILABLE_TEXT
+                      )
                     )
-                  )
+                    break
+                  }
+                  case "error": {
+                    if (historyErrorNotifiedRef.current.has(normalized)) {
+                      break
+                    }
+
+                    historyErrorNotifiedRef.current.add(normalized)
+                    appendRoomSystemMessage(
+                      normalized,
+                      createRecentMessagesStatusMessage(
+                        normalized,
+                        RECENT_MESSAGES_ERROR_TEXT
+                      )
+                    )
+                  }
                 }
               }
             } else {
@@ -331,10 +421,13 @@ export function useRecentMessages({
     historyLoadedRef,
     historyLoadingRef,
     hydrateRoomMessage,
+    insertDisconnectGapDivider,
     isUserBlockedRef,
     liveMessageLimitRef,
+    mergeReconnectTimeline,
     notifyRecentMessagesLoading,
     onHistoricalMessagesRef,
+    pendingReconnectBackfillRef,
     prependHistoricalTimeline,
     recentMessagesActiveRef,
     recentMessagesGenerationRef,
@@ -346,15 +439,71 @@ export function useRecentMessages({
     updateRoom,
   ])
 
+  const markReadDisconnected = React.useCallback(
+    (logins: string[]) => {
+      if (logins.length === 0) {
+        return
+      }
+
+      const normalizedLogins = logins
+        .map((login) => normalizeChannelLogin(login))
+        .filter(Boolean)
+      flushPendingForLogins(normalizedLogins)
+
+      const disconnectedAtMs = Date.now()
+      for (const normalized of normalizedLogins) {
+        if (pendingReconnectBackfillRef.current.has(normalized)) {
+          continue
+        }
+
+        const room = roomsRef.current[normalized]
+        const hasLoadedOrMessages =
+          historyLoadedRef.current.has(normalized) ||
+          (room?.timeline.length ?? 0) > 0
+        if (!hasLoadedOrMessages) {
+          continue
+        }
+
+        pendingReconnectBackfillRef.current.set(
+          normalized,
+          captureDisconnectTimelineAnchor(
+            room?.timeline ?? [],
+            disconnectedAtMs
+          )
+        )
+      }
+    },
+    [
+      flushPendingForLogins,
+      historyLoadedRef,
+      pendingReconnectBackfillRef,
+      roomsRef,
+    ]
+  )
+
   const loadRecentMessages = React.useCallback(
     (login: string) => {
       const normalized = normalizeChannelLogin(login)
+      const reconnectAnchor =
+        pendingReconnectBackfillRef.current.get(normalized) ?? null
+
       if (!recentMessagesEnabledRef.current) {
+        if (reconnectAnchor) {
+          pendingReconnectBackfillRef.current.delete(normalized)
+          insertDisconnectGapDivider(normalized, reconnectAnchor, {
+            kind: "system",
+            message: createRecentMessagesStatusMessage(
+              normalized,
+              RECENT_MESSAGES_GAP_DIVIDER_TEXT
+            ),
+            isHistorical: false,
+          })
+        }
         return
       }
 
       if (
-        historyLoadedRef.current.has(normalized) ||
+        (!reconnectAnchor && historyLoadedRef.current.has(normalized)) ||
         historyLoadingRef.current.has(normalized) ||
         recentMessagesQueuedRef.current.has(normalized)
       ) {
@@ -370,7 +519,9 @@ export function useRecentMessages({
       drainRecentMessagesQueue,
       historyLoadedRef,
       historyLoadingRef,
+      insertDisconnectGapDivider,
       notifyRecentMessagesLoading,
+      pendingReconnectBackfillRef,
       recentMessagesEnabledRef,
       recentMessagesQueuedRef,
       recentMessagesQueueRef,
@@ -432,6 +583,7 @@ export function useRecentMessages({
         historyLoadedRef.current.delete(login)
         historyLoadingRef.current.delete(login)
         historyErrorNotifiedRef.current.delete(login)
+        pendingReconnectBackfillRef.current.delete(login)
         recentMessagesQueuedRef.current.delete(login)
         notifyRecentMessagesLoading(login)
       }
@@ -447,6 +599,7 @@ export function useRecentMessages({
       historyLoadedRef,
       historyLoadingRef,
       notifyRecentMessagesLoading,
+      pendingReconnectBackfillRef,
       recentMessagesQueueRef,
       recentMessagesQueuedRef,
     ]
@@ -491,6 +644,7 @@ export function useRecentMessages({
     historyLoadedRef.current.clear()
     historyLoadingRef.current.clear()
     historyErrorNotifiedRef.current.clear()
+    pendingReconnectBackfillRef.current.clear()
     clearRecentMessagesQueue()
     for (const login of loadingChannels) {
       notifyRecentMessagesLoading(login)
@@ -501,11 +655,13 @@ export function useRecentMessages({
     historyLoadedRef,
     historyLoadingRef,
     notifyRecentMessagesLoading,
+    pendingReconnectBackfillRef,
     recentMessagesQueuedRef,
   ])
 
   return {
     loadRecentMessages,
+    markReadDisconnected,
     setRecentMessagesEnabled,
     handleDeletedMessagesBehaviorChange,
     clearRecentMessagesQueue,

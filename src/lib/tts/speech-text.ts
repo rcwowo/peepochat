@@ -392,13 +392,16 @@ export function buildSpeechSegments(options: {
   return { segments, text }
 }
 
+const LAST_SEEN_PERSIST_INTERVAL_MS = 5 * 60_000
+
 export async function ensureVoiceAssignment(
   config: TtsConfig,
   userName: string,
   displayName: string
 ): Promise<TtsVoiceAssignment | null> {
   const normalizedUserName = normalizeLookupValue(userName)
-  const now = new Date().toISOString()
+  const nowMs = Date.now()
+  const now = new Date(nowMs).toISOString()
   const existing = await getVoiceAssignment(normalizedUserName).catch(
     () => undefined
   )
@@ -407,9 +410,20 @@ export async function ensureVoiceAssignment(
     existing &&
     hasVoiceProfile(config.voiceProfiles, existing.voiceProfileId)
   ) {
+    const resolvedDisplayName = displayName || existing.displayName
+    const lastSeenMs = Date.parse(existing.lastSeenAt)
+    const shouldPersist =
+      resolvedDisplayName !== existing.displayName ||
+      !Number.isFinite(lastSeenMs) ||
+      nowMs - lastSeenMs >= LAST_SEEN_PERSIST_INTERVAL_MS
+
+    if (!shouldPersist) {
+      return existing
+    }
+
     const updated: TtsVoiceAssignment = {
       ...existing,
-      displayName: displayName || existing.displayName,
+      displayName: resolvedDisplayName,
       lastSeenAt: now,
     }
     void putVoiceAssignment(updated).catch(() => undefined)

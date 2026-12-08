@@ -209,6 +209,9 @@ export function updateRecentUserMessageBuckets(
   limit = 6
 ): Map<string, TwitchChatMessage[]> {
   const previousTimeline = cache.timeline
+  if (previousTimeline === timeline) {
+    return cache.buckets
+  }
 
   if (previousTimeline) {
     const shift = getTimelineWindowShift(previousTimeline, timeline)
@@ -279,5 +282,60 @@ export function updateMergedRecentUserMessageBuckets(
     caches.set(login, cache)
   }
 
+  return merged
+}
+
+export function getRecentUserMessagesFromTimeline(
+  timeline: TimelineEntry[],
+  target: { userId?: string | null; userName: string },
+  limit = 6
+): TwitchChatMessage[] {
+  if (limit <= 0 || timeline.length === 0) {
+    return []
+  }
+
+  const targetUserId = target.userId || null
+  const targetLogin = targetUserId ? null : target.userName.toLowerCase()
+  const matches: TwitchChatMessage[] = []
+
+  for (let index = timeline.length - 1; index >= 0; index -= 1) {
+    const entry = timeline[index]!
+    const message = entryAsRecentChatMessage(entry)
+    if (!message) {
+      continue
+    }
+
+    const matched = targetUserId
+      ? message.userId === targetUserId
+      : message.userName.toLowerCase() === targetLogin
+    if (!matched) {
+      continue
+    }
+
+    matches.push(message)
+    if (matches.length >= limit) {
+      break
+    }
+  }
+
+  if (matches.length > 1) {
+    matches.reverse()
+  }
+
+  return matches
+}
+
+export function getRecentUserMessagesFromTimelines(
+  timelines: TimelineEntry[][],
+  target: { userId?: string | null; userName: string },
+  limit = 6
+): TwitchChatMessage[] {
+  const merged: TwitchChatMessage[] = []
+  for (const timeline of timelines) {
+    const messages = getRecentUserMessagesFromTimeline(timeline, target, limit)
+    if (messages.length > 0) {
+      merged.push(...messages)
+    }
+  }
   return merged
 }

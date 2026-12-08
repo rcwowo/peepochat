@@ -3,19 +3,28 @@ import type { TwitchChatModesPatch } from "@/lib/chat/room/modes"
 import {
   type IrcTaggedLine,
   isIrcJoinLine,
+  isIrcPartLine,
   isIrcClearChatLine,
   isIrcClearMsgLine,
   isIrcNoticeLine,
   isIrcPongLine,
   isIrcPrivmsgLine,
+  isIrcReconnectLine,
   isIrcRoomStateLine,
   isIrcUsernoticeLine,
   isIrcUserStateLine,
   isIrcWelcomeLine,
   parseIrcAuthFailureNotice,
   parseIrcJoinChannel,
+  parseIrcPartChannel,
   splitTaggedLine,
 } from "@/lib/twitch/chat/irc-line"
+import {
+  DEFAULT_JOIN_BUCKET_CAPACITY,
+  DEFAULT_JOIN_BUCKET_WINDOW_MS,
+  IrcJoinQueue,
+} from "@/lib/twitch/chat/join-queue"
+import { computeReconnectDelayMs } from "@/lib/net/reconnect-backoff"
 import { normalizeChannelLogin } from "@/lib/twitch/channel/channel"
 import { buildTwitchEmoteCdnUrl } from "@/lib/twitch/auth/api"
 import { codePointRangeToUtf16Indices } from "@/lib/twitch/emotes/positions"
@@ -254,6 +263,7 @@ export type TwitchChatEvent =
   | { type: "disconnected"; reason: string | null }
   | { type: "channel-joined"; channel: string }
   | { type: "channel-parted"; channel: string }
+  | { type: "channel-join-failed"; channel: string }
   | { type: "room-state"; state: TwitchRoomState }
   | { type: "self-state"; state: TwitchSelfUserState }
   | { type: "message"; message: TwitchChatMessage }
@@ -274,16 +284,37 @@ const TWITCH_WS_URL = "wss://irc-ws.chat.twitch.tv:443"
 const ANONYMOUS_NICK = `justinfan${Math.floor(10000 + Math.random() * 90000)}`
 const HEARTBEAT_INTERVAL_MS = 5_000
 const HEARTBEAT_PONG_TIMEOUT_MS = 4_000
+const HEARTBEAT_HIDDEN_INTERVAL_MS = 20_000
+const HEARTBEAT_HIDDEN_PONG_TIMEOUT_MS = 10_000
+const HEARTBEAT_THROTTLE_GRACE_MS = 2_000
+const HANDSHAKE_TIMEOUT_MS = 10_000
+const STABLE_CONNECTION_MS = 10_000
 const RECONNECT_DELAY_MS = 1_000
 const RECONNECT_MAX_MS = 60_000
-
-// ---------------------------------------------------------------------------
-// Client
-// ---------------------------------------------------------------------------
+const PROMPT_RECONNECT_MAX_JITTER_MS = 250
+const MIN_IMMEDIATE_RECONNECT_GAP_MS = 1_000
+const JOIN_ACK_TIMEOUT_MS = 7_500
+const JOIN_MAX_RETRIES = 1
 
 export type TwitchChatConnectOptions = {
   accessToken?: string
   nick?: string
+}
+
+export type TwitchChatClientOptions = {
+  joinBucketCapacity?: number
+  joinBucketWindowMs?: number
+  joinAckTimeoutMs?: number
+  joinMaxRetries?: number
+  handshakeTimeoutMs?: number
+  stableConnectionMs?: number
+  reconnectDelayMs?: number
+  reconnectMaxMs?: number
+  heartbeatIntervalMs?: number
+  heartbeatPongTimeoutMs?: number
+  now?: () => number
+  random?: () => number
+  isHidden?: () => boolean
 }
 
 export type TwitchChatClientMode = "read" | "send"
@@ -291,12 +322,35 @@ export type TwitchChatClientMode = "read" | "send"
 export class TwitchChatClient {
   private ws: WebSocket | null = null
   private desiredChannels = new Set<string>()
+  private hasChannelFilter = false
   private joinedChannels = new Set<string>()
+  private pendingJoinChannels = new Map<string, ReturnType<typeof setTimeout>>()
+  private joinAttempts = new Map<string, number>()
+  private pendingPartChannels = new Set<string>()
+  private readonly joinQueue: IrcJoinQueue
+  private readonly joinAckTimeoutMs: number
+  private readonly joinMaxRetries: number
+  private readonly handshakeTimeoutMs: number
+  private readonly stableConnectionMs: number
+  private readonly reconnectDelayMs: number
+  private readonly reconnectMaxMs: number
+  private readonly heartbeatIntervalMs: number
+  private readonly heartbeatPongTimeoutMs: number
+  private readonly now: () => number
+  private readonly random: () => number
+  private readonly isHiddenFn: () => boolean
   private connectOptions: TwitchChatConnectOptions = {}
   private handler: TwitchChatEventHandler
-  private heartbeatTimer: ReturnType<typeof setInterval> | null = null
+  private heartbeatTimer: ReturnType<typeof setTimeout> | null = null
   private heartbeatPongTimer: ReturnType<typeof setTimeout> | null = null
+  private heartbeatPingSentAt = 0
+  private heartbeatPongExpectedMs = HEARTBEAT_PONG_TIMEOUT_MS
+  private heartbeatRetryPending = false
+  private handshakeTimer: ReturnType<typeof setTimeout> | null = null
+  private stableConnectionTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private promptReconnectPending = false
+  private lastImmediateReconnectAt = 0
   private intentionalClose = false
   private sessionOpen = false
   private authFailed = false
@@ -307,10 +361,36 @@ export class TwitchChatClient {
 
   constructor(
     handler: TwitchChatEventHandler,
-    mode: TwitchChatClientMode = "read"
+    mode: TwitchChatClientMode = "read",
+    options: TwitchChatClientOptions = {}
   ) {
     this.handler = handler
     this.mode = mode
+    this.joinAckTimeoutMs = options.joinAckTimeoutMs ?? JOIN_ACK_TIMEOUT_MS
+    this.joinMaxRetries = options.joinMaxRetries ?? JOIN_MAX_RETRIES
+    this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS
+    this.stableConnectionMs = options.stableConnectionMs ?? STABLE_CONNECTION_MS
+    this.reconnectDelayMs = options.reconnectDelayMs ?? RECONNECT_DELAY_MS
+    this.reconnectMaxMs = options.reconnectMaxMs ?? RECONNECT_MAX_MS
+    this.heartbeatIntervalMs =
+      options.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS
+    this.heartbeatPongTimeoutMs =
+      options.heartbeatPongTimeoutMs ?? HEARTBEAT_PONG_TIMEOUT_MS
+    this.now = options.now ?? (() => Date.now())
+    this.random = options.random ?? Math.random
+    this.isHiddenFn =
+      options.isHidden ??
+      (() =>
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden")
+    this.joinQueue = new IrcJoinQueue({
+      capacity: options.joinBucketCapacity ?? DEFAULT_JOIN_BUCKET_CAPACITY,
+      windowMs: options.joinBucketWindowMs ?? DEFAULT_JOIN_BUCKET_WINDOW_MS,
+      now: this.now,
+      onDispatch: (channel) => {
+        this.dispatchJoin(channel)
+      },
+    })
   }
 
   setHandler(handler: TwitchChatEventHandler) {
@@ -393,6 +473,7 @@ export class TwitchChatClient {
       ),
     ]
 
+    this.hasChannelFilter = true
     this.desiredChannels = new Set(normalized)
     this.connectOptions = options
 
@@ -421,6 +502,10 @@ export class TwitchChatClient {
       this.statusProbeChannels.clear()
     }
     this.clearTimers()
+    this.clearJoinState({ resetTokens: true })
+    this.reconnectAttempt = 0
+    this.promptReconnectPending = false
+    this.lastImmediateReconnectAt = 0
     if (this.ws) {
       this.ws.close()
       this.ws = null
@@ -457,23 +542,36 @@ export class TwitchChatClient {
 
     for (const channel of channels) {
       const normalized = normalizeChannelLogin(channel)
-      if (!normalized || this.statusProbeChannels.has(normalized)) {
+      if (
+        !normalized ||
+        this.statusProbeChannels.has(normalized) ||
+        this.joinedChannels.has(normalized) ||
+        this.pendingJoinChannels.has(normalized) ||
+        this.joinQueue.has(normalized)
+      ) {
         continue
       }
 
       this.statusProbeChannels.add(normalized)
-      this.joinChannel(normalized)
+      this.pendingPartChannels.delete(normalized)
+      this.joinQueue.enqueue(normalized)
     }
   }
 
   private completeStatusProbe(channel: string) {
     const normalized = normalizeChannelLogin(channel)
-    if (!this.statusProbeChannels.delete(normalized)) {
+    const wasProbing = this.statusProbeChannels.delete(normalized)
+    const wasQueued = this.joinQueue.remove(normalized)
+    const wasPending = this.pendingJoinChannels.has(normalized)
+    this.clearPendingJoin(normalized, { resetAttempts: true })
+    const wasJoined = this.joinedChannels.delete(normalized)
+
+    if (!wasProbing && !wasQueued && !wasPending && !wasJoined) {
       return
     }
 
-    if (this.joinedChannels.has(normalized)) {
-      this.partChannel(normalized)
+    if (wasJoined || wasPending) {
+      this.sendPart(normalized)
     }
   }
 
@@ -510,10 +608,17 @@ export class TwitchChatClient {
   }
 
   private openWebSocket(options: TwitchChatConnectOptions) {
+    this.clearReconnectTimer()
+    this.clearHandshakeTimer()
+    this.clearStableConnectionTimer()
     const ws = new WebSocket(TWITCH_WS_URL)
     this.ws = ws
+    this.armHandshakeTimeout(ws)
 
     ws.addEventListener("open", () => {
+      if (ws !== this.ws) {
+        return
+      }
       const token = options.accessToken?.trim()
       const nick = options.nick?.trim().toLowerCase()
       const pass = token ? `oauth:${token}` : "oauth:anonymous"
@@ -522,9 +627,13 @@ export class TwitchChatClient {
       ws.send("CAP REQ :twitch.tv/tags twitch.tv/commands")
       ws.send(`PASS ${pass}`)
       ws.send(`NICK ${resolvedNick}`)
+      this.armHandshakeTimeout(ws)
     })
 
     ws.addEventListener("message", (event) => {
+      if (ws !== this.ws) {
+        return
+      }
       const raw = event.data as string
       for (const line of raw.split("\r\n")) {
         if (line.length > 0) {
@@ -538,26 +647,33 @@ export class TwitchChatClient {
         return
       }
 
+      this.ws = null
       this.clearTimers()
+      this.clearJoinState()
       this.welcomeReceived = false
 
       if (this.mode === "read") {
         const parted = [...this.joinedChannels]
         this.joinedChannels.clear()
         for (const channel of parted) {
-          this.emit({ type: "channel-parted", channel })
+          if (this.isChannelDesired(channel)) {
+            this.emit({ type: "channel-parted", channel })
+          }
         }
       } else {
         this.joinedChannels.clear()
         this.statusProbeChannels.clear()
       }
 
+      const prompt = this.promptReconnectPending
+      this.promptReconnectPending = false
+
       if (!this.intentionalClose && this.sessionOpen) {
         this.emit({
           type: "disconnected",
           reason: event.reason || "Connection lost",
         })
-        this.scheduleReconnect()
+        this.scheduleReconnect({ prompt })
       } else {
         this.emit({ type: "disconnected", reason: null })
       }
@@ -570,6 +686,42 @@ export class TwitchChatClient {
 
       this.emit({ type: "error", text: "WebSocket error" })
     })
+  }
+
+  reconnectIfNeeded() {
+    if (!this.sessionOpen || this.intentionalClose || this.authFailed) {
+      return
+    }
+    if (this.mode === "read" && this.desiredChannels.size === 0) {
+      return
+    }
+
+    if (this.ws && this.ws.readyState <= WebSocket.OPEN) {
+      if (this.ws.readyState === WebSocket.OPEN && this.welcomeReceived) {
+        this.scheduleNextHeartbeat()
+      }
+      return
+    }
+
+    const now = this.now()
+    if (
+      this.lastImmediateReconnectAt > 0 &&
+      now - this.lastImmediateReconnectAt < MIN_IMMEDIATE_RECONNECT_GAP_MS
+    ) {
+      return
+    }
+
+    this.lastImmediateReconnectAt = now
+    this.clearReconnectTimer()
+    this.welcomeReceived = false
+    if (this.mode === "read") {
+      this.joinedChannels.clear()
+    }
+    if (this.mode === "send") {
+      this.openSendSession(this.connectOptions)
+      return
+    }
+    this.open(this.connectOptions)
   }
 
   /**
@@ -592,53 +744,179 @@ export class TwitchChatClient {
     this.scheduleReconnect()
   }
 
+  private isChannelDesired(channel: string): boolean {
+    if (this.mode === "send") {
+      return this.statusProbeChannels.has(channel)
+    }
+    return !this.hasChannelFilter || this.desiredChannels.has(channel)
+  }
+
+  private clearPendingJoin(
+    channel: string,
+    options?: { resetAttempts?: boolean }
+  ) {
+    const timer = this.pendingJoinChannels.get(channel)
+    if (timer) {
+      clearTimeout(timer)
+      this.pendingJoinChannels.delete(channel)
+    }
+    if (options?.resetAttempts) {
+      this.joinAttempts.delete(channel)
+    }
+  }
+
+  private clearJoinState(options?: { resetTokens?: boolean }) {
+    this.joinQueue.clear(options)
+    for (const timer of this.pendingJoinChannels.values()) {
+      clearTimeout(timer)
+    }
+    this.pendingJoinChannels.clear()
+    this.joinAttempts.clear()
+    this.pendingPartChannels.clear()
+  }
+
   private syncJoins() {
     const desired = this.desiredChannels
     const joined = this.joinedChannels
 
-    for (const channel of joined) {
+    for (const channel of this.joinQueue.queuedChannels()) {
+      if (!desired.has(channel)) {
+        this.joinQueue.remove(channel)
+        this.joinAttempts.delete(channel)
+      }
+    }
+
+    for (const channel of [...this.pendingJoinChannels.keys()]) {
+      if (!desired.has(channel)) {
+        this.clearPendingJoin(channel, { resetAttempts: true })
+        this.sendPart(channel)
+      }
+    }
+
+    for (const channel of [...joined]) {
       if (!desired.has(channel)) {
         this.partChannel(channel)
       }
     }
 
     for (const channel of desired) {
-      if (!joined.has(channel)) {
-        this.joinChannel(channel)
+      if (
+        !joined.has(channel) &&
+        !this.pendingJoinChannels.has(channel) &&
+        !this.joinQueue.has(channel)
+      ) {
+        this.pendingPartChannels.delete(channel)
+        this.joinQueue.enqueue(channel)
       }
     }
   }
 
-  private joinChannel(channel: string) {
+  private dispatchJoin(channel: string) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return
+    }
+    if (!this.isChannelDesired(channel) || this.joinedChannels.has(channel)) {
+      return
+    }
+
+    this.pendingPartChannels.delete(channel)
+    this.ws.send(`JOIN #${channel}`)
+    if (this.mode === "read") {
+      this.emit({ type: "log", text: `Joining #${channel}…` })
+    }
+
+    const attempts = (this.joinAttempts.get(channel) ?? 0) + 1
+    this.joinAttempts.set(channel, attempts)
+    this.clearPendingJoin(channel)
+    const timer = setTimeout(() => {
+      this.handleJoinAckTimeout(channel)
+    }, this.joinAckTimeoutMs)
+    this.pendingJoinChannels.set(channel, timer)
+  }
+
+  private handleJoinAckTimeout(channel: string) {
+    if (!this.pendingJoinChannels.delete(channel)) {
+      return
+    }
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return
+    }
+    if (!this.isChannelDesired(channel) || this.joinedChannels.has(channel)) {
+      this.joinAttempts.delete(channel)
+      return
+    }
+
+    const attempts = this.joinAttempts.get(channel) ?? 1
+    if (attempts <= this.joinMaxRetries) {
+      this.joinQueue.enqueue(channel)
+      return
+    }
+
+    this.joinAttempts.delete(channel)
+    if (this.mode === "send") {
+      this.statusProbeChannels.delete(channel)
+      return
+    }
+
+    this.emit({ type: "channel-join-failed", channel })
+  }
+
+  private sendPart(channel: string) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       return
     }
 
-    this.ws.send(`JOIN #${channel}`)
-    this.emit({ type: "log", text: `Joining #${channel}…` })
+    this.pendingPartChannels.add(channel)
+    this.ws.send(`PART #${channel}`)
   }
 
   private partChannel(channel: string) {
+    this.joinQueue.remove(channel)
+    this.clearPendingJoin(channel, { resetAttempts: true })
+    const wasJoined = this.joinedChannels.delete(channel)
+
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      this.joinedChannels.delete(channel)
-      this.emit({ type: "channel-parted", channel })
+      if (this.mode === "read" && wasJoined && this.isChannelDesired(channel)) {
+        this.emit({ type: "channel-parted", channel })
+      }
       return
     }
 
-    this.ws.send(`PART #${channel}`)
-    this.joinedChannels.delete(channel)
-    this.emit({ type: "channel-parted", channel })
-    this.emit({ type: "log", text: `Left #${channel}` })
+    this.sendPart(channel)
+    if (this.mode === "read") {
+      if (wasJoined && this.isChannelDesired(channel)) {
+        this.emit({ type: "channel-parted", channel })
+      }
+      this.emit({ type: "log", text: `Left #${channel}` })
+    }
   }
 
   private markChannelJoined(channel: string) {
+    this.clearPendingJoin(channel, { resetAttempts: true })
+
+    if (!this.isChannelDesired(channel)) {
+      this.sendPart(channel)
+      return
+    }
+
     if (this.joinedChannels.has(channel)) {
       return
     }
 
+    this.pendingPartChannels.delete(channel)
     this.joinedChannels.add(channel)
-    this.emit({ type: "channel-joined", channel })
-    this.emit({ type: "log", text: `Joined #${channel}` })
+    if (this.mode === "read") {
+      this.emit({ type: "channel-joined", channel })
+      this.emit({ type: "log", text: `Joined #${channel}` })
+    }
+  }
+
+  private handlePartEcho(channel: string) {
+    this.pendingPartChannels.delete(channel)
+    const wasJoined = this.joinedChannels.delete(channel)
+    if (this.mode === "read" && wasJoined && this.isChannelDesired(channel)) {
+      this.emit({ type: "channel-parted", channel })
+    }
   }
 
   // -----------------------------------------------------------------------
@@ -666,6 +944,25 @@ export class TwitchChatClient {
     const tagged = raw.startsWith("@") ? splitTaggedLine(raw) : null
     const rest = tagged?.rest ?? raw
 
+    if (isIrcPrivmsgLine(rest)) {
+      if (ircLogging) {
+        devChatLogger.debug("irc:kind", "privmsg")
+      }
+      const message = tagged ? parsePrivmsg(tagged) : null
+      if (message) {
+        if (
+          this.mode === "read" &&
+          !this.isChannelDesired(normalizeChannelLogin(message.channel))
+        ) {
+          return
+        }
+        this.emit({ type: "message", message })
+      } else {
+        devChatLogger.warn("irc:parse-failed", "PRIVMSG", raw)
+      }
+      return
+    }
+
     if (isIrcPongLine(rest)) {
       if (ircLogging) {
         devChatLogger.debug("irc:kind", "pong")
@@ -679,13 +976,22 @@ export class TwitchChatClient {
       if (ircLogging) {
         devChatLogger.debug("irc:kind", "welcome")
       }
+      this.clearHandshakeTimer()
       this.welcomeReceived = true
-      this.reconnectAttempt = 0
+      this.armStableConnectionReset()
       this.startHeartbeat()
       this.emit({ type: "connected" })
       if (this.mode === "read") {
         this.syncJoins()
       }
+      return
+    }
+
+    if (isIrcReconnectLine(rest)) {
+      if (ircLogging) {
+        devChatLogger.debug("irc:kind", "reconnect")
+      }
+      this.handleServerReconnect()
       return
     }
 
@@ -703,6 +1009,17 @@ export class TwitchChatClient {
       return
     }
 
+    if (isIrcPartLine(rest)) {
+      if (ircLogging) {
+        devChatLogger.debug("irc:kind", "part")
+      }
+      const channel = parseIrcPartChannel(rest)
+      if (channel) {
+        this.handlePartEcho(normalizeChannelLogin(channel))
+      }
+      return
+    }
+
     // ROOMSTATE - channel metadata including room-id, sent on join and updates
     if (isIrcRoomStateLine(rest)) {
       if (ircLogging) {
@@ -710,6 +1027,14 @@ export class TwitchChatClient {
       }
       const state = tagged ? parseRoomState(tagged) : null
       if (state) {
+        const channel = normalizeChannelLogin(state.channel)
+        if (this.mode === "read" && !this.isChannelDesired(channel)) {
+          if (!this.pendingPartChannels.has(channel)) {
+            this.sendPart(channel)
+          }
+          return
+        }
+        this.clearPendingJoin(channel, { resetAttempts: true })
         this.emit({ type: "room-state", state })
       } else {
         devChatLogger.warn("irc:parse-failed", "ROOMSTATE", raw)
@@ -734,19 +1059,6 @@ export class TwitchChatClient {
       return
     }
 
-    if (isIrcPrivmsgLine(rest)) {
-      if (ircLogging) {
-        devChatLogger.debug("irc:kind", "privmsg")
-      }
-      const message = tagged ? parsePrivmsg(tagged) : null
-      if (message) {
-        this.emit({ type: "message", message })
-      } else {
-        devChatLogger.warn("irc:parse-failed", "PRIVMSG", raw)
-      }
-      return
-    }
-
     // USERNOTICE - subscriptions, gift subs, raids, announcements, etc.
     if (isIrcUsernoticeLine(rest)) {
       if (ircLogging) {
@@ -754,6 +1066,13 @@ export class TwitchChatClient {
       }
       const message = tagged ? parseUserNotice(tagged) : null
       if (message) {
+        if (
+          this.mode === "read" &&
+          message.channel &&
+          !this.isChannelDesired(normalizeChannelLogin(message.channel))
+        ) {
+          return
+        }
         this.emit({ type: "system", message })
       } else {
         devChatLogger.warn("irc:parse-failed", "USERNOTICE", raw)
@@ -767,6 +1086,12 @@ export class TwitchChatClient {
       }
       const clearMsg = tagged ? parseClearMsg(tagged) : null
       if (clearMsg) {
+        if (
+          this.mode === "read" &&
+          !this.isChannelDesired(normalizeChannelLogin(clearMsg.channel))
+        ) {
+          return
+        }
         this.emit({ type: "clear-msg", event: clearMsg })
       } else {
         devChatLogger.warn("irc:parse-failed", "CLEARMSG", raw)
@@ -780,6 +1105,12 @@ export class TwitchChatClient {
       }
       const clearChat = tagged ? parseClearChat(tagged) : null
       if (clearChat) {
+        if (
+          this.mode === "read" &&
+          !this.isChannelDesired(normalizeChannelLogin(clearChat.channel))
+        ) {
+          return
+        }
         this.emit({ type: "clear-chat", event: clearChat })
       } else {
         devChatLogger.warn("irc:parse-failed", "CLEARCHAT", raw)
@@ -825,14 +1156,35 @@ export class TwitchChatClient {
   private startHeartbeat() {
     this.stopHeartbeat()
     this.sendHeartbeatPing()
-    this.heartbeatTimer = setInterval(() => {
+    this.scheduleNextHeartbeat()
+  }
+
+  private scheduleNextHeartbeat() {
+    if (this.heartbeatTimer) {
+      clearTimeout(this.heartbeatTimer)
+      this.heartbeatTimer = null
+    }
+    if (
+      !this.ws ||
+      this.ws.readyState !== WebSocket.OPEN ||
+      !this.welcomeReceived
+    ) {
+      return
+    }
+
+    const intervalMs = this.isHiddenFn()
+      ? Math.max(this.heartbeatIntervalMs, HEARTBEAT_HIDDEN_INTERVAL_MS)
+      : this.heartbeatIntervalMs
+    this.heartbeatTimer = setTimeout(() => {
+      this.heartbeatTimer = null
       this.sendHeartbeatPing()
-    }, HEARTBEAT_INTERVAL_MS)
+      this.scheduleNextHeartbeat()
+    }, intervalMs)
   }
 
   private stopHeartbeat() {
     if (this.heartbeatTimer) {
-      clearInterval(this.heartbeatTimer)
+      clearTimeout(this.heartbeatTimer)
       this.heartbeatTimer = null
     }
     this.clearHeartbeatPongTimer()
@@ -843,6 +1195,7 @@ export class TwitchChatClient {
       clearTimeout(this.heartbeatPongTimer)
       this.heartbeatPongTimer = null
     }
+    this.heartbeatRetryPending = false
   }
 
   private sendHeartbeatPing() {
@@ -854,9 +1207,31 @@ export class TwitchChatClient {
       return
     }
 
+    const timeoutMs = this.isHiddenFn()
+      ? Math.max(this.heartbeatPongTimeoutMs, HEARTBEAT_HIDDEN_PONG_TIMEOUT_MS)
+      : this.heartbeatPongTimeoutMs
+
+    this.heartbeatPingSentAt = this.now()
+    this.heartbeatPongExpectedMs = timeoutMs
     this.ws.send("PING :tmi.twitch.tv")
     this.heartbeatPongTimer = setTimeout(() => {
       this.heartbeatPongTimer = null
+      const elapsed = this.now() - this.heartbeatPingSentAt
+      const timerDelayed =
+        elapsed > this.heartbeatPongExpectedMs + HEARTBEAT_THROTTLE_GRACE_MS
+
+      if (
+        !this.heartbeatRetryPending &&
+        (this.isHiddenFn() || timerDelayed) &&
+        this.ws &&
+        this.ws.readyState === WebSocket.OPEN
+      ) {
+        this.heartbeatRetryPending = true
+        this.sendHeartbeatPing()
+        return
+      }
+
+      this.heartbeatRetryPending = false
       this.emit({
         type: "connection-lost",
         reason: "No PONG from Twitch",
@@ -866,7 +1241,73 @@ export class TwitchChatClient {
         text: "No PONG from Twitch - reconnecting",
       })
       this.ws?.close()
-    }, HEARTBEAT_PONG_TIMEOUT_MS)
+    }, timeoutMs)
+  }
+
+  private armHandshakeTimeout(ws: WebSocket) {
+    this.clearHandshakeTimer()
+    this.handshakeTimer = setTimeout(() => {
+      this.handshakeTimer = null
+      if (ws !== this.ws || this.welcomeReceived || this.intentionalClose) {
+        return
+      }
+      this.emit({
+        type: "connection-lost",
+        reason: "Twitch IRC handshake timed out",
+      })
+      this.emit({
+        type: "error",
+        text: "Twitch IRC handshake timed out - reconnecting",
+      })
+      ws.close(4000, "Handshake timeout")
+    }, this.handshakeTimeoutMs)
+  }
+
+  private clearHandshakeTimer() {
+    if (this.handshakeTimer) {
+      clearTimeout(this.handshakeTimer)
+      this.handshakeTimer = null
+    }
+  }
+
+  private armStableConnectionReset() {
+    this.clearStableConnectionTimer()
+    if (this.stableConnectionMs <= 0) {
+      this.reconnectAttempt = 0
+      return
+    }
+    this.stableConnectionTimer = setTimeout(() => {
+      this.stableConnectionTimer = null
+      if (this.welcomeReceived && this.ws?.readyState === WebSocket.OPEN) {
+        this.reconnectAttempt = 0
+      }
+    }, this.stableConnectionMs)
+  }
+
+  private clearStableConnectionTimer() {
+    if (this.stableConnectionTimer) {
+      clearTimeout(this.stableConnectionTimer)
+      this.stableConnectionTimer = null
+    }
+  }
+
+  private handleServerReconnect() {
+    if (!this.sessionOpen || this.intentionalClose) {
+      return
+    }
+
+    this.reconnectAttempt = 0
+    this.promptReconnectPending = true
+    this.emit({ type: "log", text: "Twitch requested reconnect" })
+    this.emit({ type: "connection-lost", reason: "Twitch requested reconnect" })
+
+    if (this.ws && this.ws.readyState < WebSocket.CLOSING) {
+      this.ws.close(4000, "Twitch requested reconnect")
+      return
+    }
+
+    this.promptReconnectPending = false
+    this.scheduleReconnect({ prompt: true })
   }
 
   private handleAuthFailure(text: string) {
@@ -882,23 +1323,33 @@ export class TwitchChatClient {
     this.ws?.close(4000, "Authentication failed")
   }
 
-  private scheduleReconnect() {
-    if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+  private scheduleReconnect(options?: { prompt?: boolean }) {
+    this.clearReconnectTimer()
     if (!this.sessionOpen || this.intentionalClose) return
     if (this.mode === "read" && this.desiredChannels.size === 0) return
 
-    const attempt = this.reconnectAttempt
-    this.reconnectAttempt += 1
-    const delay = Math.min(
-      RECONNECT_MAX_MS,
-      RECONNECT_DELAY_MS * 2 ** Math.min(attempt, 6)
-    )
+    let delay: number
+    if (options?.prompt) {
+      delay = Math.floor(
+        PROMPT_RECONNECT_MAX_JITTER_MS * Math.max(0, Math.min(1, this.random()))
+      )
+    } else {
+      const attempt = this.reconnectAttempt
+      this.reconnectAttempt += 1
+      delay = computeReconnectDelayMs({
+        attempt,
+        minMs: this.reconnectDelayMs,
+        maxMs: this.reconnectMaxMs,
+        random: this.random,
+      })
+    }
 
     this.emit({
       type: "log",
-      text: `Reconnecting in ${Math.round(delay / 1000)}s...`,
+      text: `Reconnecting in ${Math.max(1, Math.round(delay / 1000))}s...`,
     })
     this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
       this.welcomeReceived = false
       if (this.mode === "read") {
         this.joinedChannels.clear()
@@ -911,12 +1362,18 @@ export class TwitchChatClient {
     }, delay)
   }
 
-  private clearTimers() {
-    this.stopHeartbeat()
+  private clearReconnectTimer() {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
     }
+  }
+
+  private clearTimers() {
+    this.stopHeartbeat()
+    this.clearHandshakeTimer()
+    this.clearStableConnectionTimer()
+    this.clearReconnectTimer()
   }
 }
 
@@ -1781,6 +2238,7 @@ function summarizeChatEvent(event: TwitchChatEvent): Record<string, unknown> {
       }
     case "channel-joined":
     case "channel-parted":
+    case "channel-join-failed":
       return { type: event.type, channel: event.channel }
     case "connection-lost":
       return { type: event.type, reason: event.reason }

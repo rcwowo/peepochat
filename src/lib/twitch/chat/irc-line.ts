@@ -40,12 +40,25 @@ export function isIrcPongLine(rest: string): boolean {
   return /^(?::\S+ )?PONG(?:\s|$)/i.test(rest)
 }
 
+export function isIrcReconnectLine(rest: string): boolean {
+  return /^(?::\S+ )?RECONNECT(?:\s|$)/i.test(rest)
+}
+
 export function isIrcJoinLine(rest: string): boolean {
   return /^:\S+ JOIN #\S+/i.test(rest)
 }
 
 export function parseIrcJoinChannel(rest: string): string | null {
   const match = rest.match(/^:\S+ JOIN #(\S+)/i)
+  return match?.[1] ?? null
+}
+
+export function isIrcPartLine(rest: string): boolean {
+  return /^:\S+ PART #\S+/i.test(rest)
+}
+
+export function parseIrcPartChannel(rest: string): string | null {
+  const match = rest.match(/^:\S+ PART #(\S+)/i)
   return match?.[1] ?? null
 }
 

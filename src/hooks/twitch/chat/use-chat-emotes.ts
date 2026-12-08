@@ -6,6 +6,7 @@ import { useLazyRef } from "@/hooks/use-lazy-ref"
 import { devFetchLogger } from "@/lib/dev-logger"
 import {
   clearBroadcasterProfileCache,
+  clearBroadcasterProfileForRoom,
   clearChannelTwitchEmoteCache,
   clearRoomEmoteBundleCache,
   clearTwitchEmoteSessionCache,
@@ -39,6 +40,17 @@ type UseChatEmotesOptions = {
   onRoomsClearedRef?: React.RefObject<((roomIds: string[]) => void) | null>
 }
 
+const EMOTE_RETRY_BASE_MS = 30_000
+const EMOTE_RETRY_MAX_MS = 5 * 60_000
+const EMOTE_MAX_AUTO_RETRIES = 5
+
+function computeEmoteRetryDelayMs(attempt: number): number {
+  return Math.min(
+    EMOTE_RETRY_MAX_MS,
+    EMOTE_RETRY_BASE_MS * 2 ** Math.max(0, attempt - 1)
+  )
+}
+
 export function useChatEmotes({
   roomStore,
   appendLog,
@@ -65,6 +77,7 @@ export function useChatEmotes({
   const roomEmotesLoadingRef = useLazyRef(() => new Map<string, boolean>())
   const roomEmotesSettledRef = useLazyRef(() => new Set<string>())
   const roomEmotesFailedAtRef = useLazyRef(() => new Map<string, number>())
+  const roomEmotesRetryAttemptsRef = useLazyRef(() => new Map<string, number>())
   const roomEmotesRetryTimeoutRef = useLazyRef(() => new Map<string, number>())
   const composerCatalogLoadingRef = useLazyRef(() => new Map<string, boolean>())
   const composerCatalogLoadedRef = useLazyRef(() => new Set<string>())
@@ -96,6 +109,13 @@ export function useChatEmotes({
   const scheduleRoomEmoteRetry = React.useCallback(
     (login: string, roomId: string, generation: number) => {
       clearRoomEmoteRetry(roomId)
+      const nextAttempt =
+        (roomEmotesRetryAttemptsRef.current.get(roomId) ?? 0) + 1
+      roomEmotesRetryAttemptsRef.current.set(roomId, nextAttempt)
+      if (nextAttempt > EMOTE_MAX_AUTO_RETRIES) {
+        return
+      }
+      const delayMs = computeEmoteRetryDelayMs(nextAttempt)
       const timeoutId = window.setTimeout(() => {
         roomEmotesRetryTimeoutRef.current.delete(roomId)
         if (generation !== emoteCatalogGenerationRef.current) {
@@ -103,13 +123,14 @@ export function useChatEmotes({
         }
         roomEmotesFailedAtRef.current.delete(roomId)
         ensureRoomEmotesRef.current(login, roomId)
-      }, EMOTE_LOAD_RETRY_MS)
+      }, delayMs)
       roomEmotesRetryTimeoutRef.current.set(roomId, timeoutId)
     },
     [
       clearRoomEmoteRetry,
       emoteCatalogGenerationRef,
       roomEmotesFailedAtRef,
+      roomEmotesRetryAttemptsRef,
       roomEmotesRetryTimeoutRef,
     ]
   )
@@ -307,7 +328,13 @@ export function useChatEmotes({
 
       const failedAt = roomEmotesFailedAtRef.current.get(roomId)
       if (failedAt !== undefined) {
-        if (Date.now() - failedAt < EMOTE_LOAD_RETRY_MS) {
+        const retryAttempts =
+          roomEmotesRetryAttemptsRef.current.get(roomId) ?? 1
+        const cooldownMs = Math.min(
+          EMOTE_LOAD_RETRY_MS,
+          computeEmoteRetryDelayMs(retryAttempts)
+        )
+        if (Date.now() - failedAt < cooldownMs) {
           return
         }
         roomEmotesFailedAtRef.current.delete(roomId)
@@ -383,19 +410,31 @@ export function useChatEmotes({
           }
 
           applyBundle(bundle)
-          roomEmotesSettledRef.current.add(roomId)
           onRoomEmotesSettledRef?.current?.(roomId)
-          devFetchLogger.debugLazy(() => [
-            "emotes:success",
-            {
-              login,
-              roomId,
-              emoteCount: bundle.composer.byCode.size,
-            },
-          ])
-          appendLog(
-            `Loaded ${bundle.composer.byCode.size} emotes for #${login}`
-          )
+          if (bundle.complete) {
+            roomEmotesRetryAttemptsRef.current.delete(roomId)
+            roomEmotesSettledRef.current.add(roomId)
+            devFetchLogger.debugLazy(() => [
+              "emotes:success",
+              {
+                login,
+                roomId,
+                emoteCount: bundle.composer.byCode.size,
+              },
+            ])
+            appendLog(
+              `Loaded ${bundle.composer.byCode.size} emotes for #${login}`
+            )
+            return
+          }
+
+          roomEmotesFailedAtRef.current.set(roomId, Date.now())
+          scheduleRoomEmoteRetry(login, roomId, generation)
+          devFetchLogger.warn("emotes:partial", {
+            login,
+            roomId,
+            emoteCount: bundle.composer.byCode.size,
+          })
         })
         .catch(() => {
           if (generation !== emoteCatalogGenerationRef.current) {
@@ -439,6 +478,7 @@ export function useChatEmotes({
       rehydrateRoomTimeline,
       roomEmotesFailedAtRef,
       roomEmotesLoadingRef,
+      roomEmotesRetryAttemptsRef,
       roomEmotesSettledRef,
       scheduleRoomEmoteRetry,
       clearRoomEmoteRetry,
@@ -472,6 +512,7 @@ export function useChatEmotes({
       clearAllRoomEmoteRetries()
       roomEmotesSettledRef.current.clear()
       roomEmotesFailedAtRef.current.clear()
+      roomEmotesRetryAttemptsRef.current.clear()
       setComposerCatalogs({})
       composerCatalogsRef.current.clear()
       cheermoteCatalogsRef.current.clear()
@@ -497,6 +538,7 @@ export function useChatEmotes({
       clearAllRoomEmoteRetries,
       roomEmotesFailedAtRef,
       roomEmotesLoadingRef,
+      roomEmotesRetryAttemptsRef,
       roomEmotesSettledRef,
       roomsRef,
     ]
@@ -555,6 +597,7 @@ export function useChatEmotes({
       roomEmotesLoadingRef.current.delete(roomId)
       roomEmotesSettledRef.current.delete(roomId)
       roomEmotesFailedAtRef.current.delete(roomId)
+      roomEmotesRetryAttemptsRef.current.delete(roomId)
 
       composerCatalogsRef.current.delete(roomId)
       composerCatalogLoadedRef.current.delete(roomId)
@@ -633,8 +676,14 @@ export function useChatEmotes({
         }
 
         applyBundle(bundle)
-        roomEmotesSettledRef.current.add(roomId)
         onRoomEmotesSettledRef?.current?.(roomId)
+        if (bundle.complete) {
+          roomEmotesRetryAttemptsRef.current.delete(roomId)
+          roomEmotesSettledRef.current.add(roomId)
+        } else {
+          roomEmotesFailedAtRef.current.set(roomId, Date.now())
+          scheduleRoomEmoteRetry(normalized, roomId, generation)
+        }
       } catch {
         if (generation === emoteCatalogGenerationRef.current) {
           if (!appliedPartial) {
@@ -675,6 +724,7 @@ export function useChatEmotes({
       rehydrateRoomTimeline,
       roomEmotesFailedAtRef,
       roomEmotesLoadingRef,
+      roomEmotesRetryAttemptsRef,
       roomEmotesSettledRef,
       roomsRef,
       clearRoomEmoteRetry,
@@ -690,6 +740,11 @@ export function useChatEmotes({
 
       for (const roomId of roomIds) {
         clearRoomEmoteRetry(roomId)
+        clearThirdPartyEmoteCache(roomId)
+        clearChannelTwitchEmoteCache(roomId)
+        clearRoomEmoteBundleCache(roomId)
+        clearCheermoteCache(roomId)
+        clearBroadcasterProfileForRoom(roomId)
         emoteCatalogsRef.current.delete(roomId)
         composerCatalogsRef.current.delete(roomId)
         cheermoteCatalogsRef.current.delete(roomId)
@@ -698,6 +753,7 @@ export function useChatEmotes({
         roomEmotesLoadingRef.current.delete(roomId)
         roomEmotesSettledRef.current.delete(roomId)
         roomEmotesFailedAtRef.current.delete(roomId)
+        roomEmotesRetryAttemptsRef.current.delete(roomId)
         setComposerCatalogs((current) => {
           if (!current[roomId]) {
             return current
@@ -726,6 +782,7 @@ export function useChatEmotes({
       clearRoomEmoteRetry,
       roomEmotesFailedAtRef,
       roomEmotesLoadingRef,
+      roomEmotesRetryAttemptsRef,
       roomEmotesSettledRef,
     ]
   )
@@ -752,6 +809,7 @@ export function useChatEmotes({
     roomEmotesLoadingRef.current.clear()
     roomEmotesSettledRef.current.clear()
     roomEmotesFailedAtRef.current.clear()
+    roomEmotesRetryAttemptsRef.current.clear()
     composerCatalogLoadingRef.current.clear()
     setComposerCatalogLoading({})
   }, [
@@ -765,6 +823,7 @@ export function useChatEmotes({
     clearAllRoomEmoteRetries,
     roomEmotesFailedAtRef,
     roomEmotesLoadingRef,
+    roomEmotesRetryAttemptsRef,
     roomEmotesSettledRef,
   ])
 

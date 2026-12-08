@@ -1,4 +1,6 @@
 import type { ReactNode } from "react"
+import "@/components/landing/landing-animations.css"
+
 import { ExternalLinkIcon } from "lucide-react"
 
 import { SectionHeading } from "@/components/settings/settings-primitives"

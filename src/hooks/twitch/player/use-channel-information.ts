@@ -5,10 +5,19 @@ import {
   fetchTwitchUsersByLogin,
   type TwitchChannelInformation,
 } from "@/lib/twitch/auth/api"
+import { createVisibilityPoller } from "@/lib/net/visibility-poller"
 import { normalizeChannelLogin } from "@/lib/twitch/channel/channel"
 
 const CHANNEL_INFO_POLL_INTERVAL_MS = 45_000
 const channelInfoCache = new Map<string, TwitchChannelInformation>()
+
+export function clearChannelInformationCache(login?: string) {
+  if (login) {
+    channelInfoCache.delete(normalizeChannelLogin(login))
+    return
+  }
+  channelInfoCache.clear()
+}
 
 export function useChannelInformation({
   login,
@@ -46,16 +55,17 @@ export function useChannelInformation({
 
     let cancelled = false
 
-    const load = async () => {
+    const load = async (signal: AbortSignal) => {
       try {
         let id = broadcasterId?.trim() ?? ""
         if (!id) {
           const [user] = await fetchTwitchUsersByLogin(
             [channelLogin],
             accessToken!,
-            clientId!
+            clientId!,
+            { signal }
           )
-          if (cancelled) return
+          if (cancelled || signal.aborted) return
           id = user?.id ?? ""
         }
         if (!id) {
@@ -65,9 +75,10 @@ export function useChannelInformation({
         const [channel] = await fetchChannelsByBroadcasterId(
           [id],
           accessToken!,
-          clientId!
+          clientId!,
+          { signal }
         )
-        if (!cancelled && channel) {
+        if (!cancelled && !signal.aborted && channel) {
           channelInfoCache.set(channelLogin, channel)
           setSnapshot({ login: channelLogin, info: channel })
         }
@@ -76,14 +87,15 @@ export function useChannelInformation({
       }
     }
 
-    void load()
-    const interval = window.setInterval(() => {
-      void load()
-    }, CHANNEL_INFO_POLL_INTERVAL_MS)
+    const poller = createVisibilityPoller({
+      intervalMs: CHANNEL_INFO_POLL_INTERVAL_MS,
+      run: load,
+    })
+    poller.start()
 
     return () => {
       cancelled = true
-      window.clearInterval(interval)
+      poller.stop()
     }
   }, [accessToken, broadcasterId, channelLogin, clientId, pollingActive])
 
